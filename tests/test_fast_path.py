@@ -587,5 +587,84 @@ class NativeOcrTests(unittest.TestCase):
             p_click.assert_called_once_with(500, 300)
 
 
+class GeminiVisionTests(unittest.TestCase):
+    def test_gemini_ocr_copy_intent_routing(self):
+        with patch.object(actions, "do_gemini_ocr_copy", return_value=True) as gemini_copy, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("copy screen text with gemini"))
+            gemini_copy.assert_called_once()
+
+            self.assertTrue(actions.parse_and_run("gemini se screen copy karo"))
+            self.assertEqual(gemini_copy.call_count, 2)
+
+            self.assertTrue(actions.parse_and_run("जेमिनी से स्क्रीन कॉपी करो"))
+            self.assertEqual(gemini_copy.call_count, 3)
+
+    def test_gemini_screen_qa_intent_routing(self):
+        with patch.object(actions, "do_gemini_screen_qa", return_value=True) as gemini_qa, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("what is on my screen"))
+            gemini_qa.assert_called_once()
+
+            self.assertTrue(actions.parse_and_run("explain this error"))
+            self.assertEqual(gemini_qa.call_count, 2)
+
+            self.assertTrue(actions.parse_and_run("screen par kya hai"))
+            self.assertEqual(gemini_qa.call_count, 3)
+
+            self.assertTrue(actions.parse_and_run("स्क्रीन पर क्या है"))
+            self.assertEqual(gemini_qa.call_count, 4)
+
+    def test_gemini_screen_click_intent_routing(self):
+        with patch.object(actions, "do_gemini_screen_click", return_value=True) as gemini_click, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("click the second video on screen"))
+            gemini_click.assert_called_with("the second video card or thumbnail on screen")
+
+            self.assertTrue(actions.parse_and_run("screen par dusra video chalao"))
+            gemini_click.assert_called_with("dusra video")
+
+            self.assertTrue(actions.parse_and_run("स्क्रीन पर दूसरा वीडियो चलाओ"))
+            gemini_click.assert_called_with("दूसरा video")
+
+    def test_do_gemini_ocr_copy_logic(self):
+        with patch("brain.gemini_screen_ocr", return_value="Gemini Recognized Screen Text"), \
+                patch("pyperclip.copy") as p_copy, \
+                patch("speaker.say"):
+            self.assertTrue(actions.do_gemini_ocr_copy())
+            p_copy.assert_called_once_with("Gemini Recognized Screen Text")
+
+    def test_do_gemini_screen_qa_logic(self):
+        with patch("brain.gemini_screen_qa", return_value="You have YouTube open with music.") as qa_mock, \
+                patch("speaker.say") as say_mock:
+            self.assertTrue(actions.do_gemini_screen_qa("What is open?"))
+            qa_mock.assert_called_once_with("What is open?")
+            say_mock.assert_called_with("You have YouTube open with music.")
+
+    def test_do_gemini_screen_click_logic(self):
+        with patch("brain.gemini_screen_locate", return_value={"x": 450, "y": 620, "description": "Second Video"}), \
+                patch("pyautogui.click") as p_click, \
+                patch("speaker.say"):
+            self.assertTrue(actions.do_gemini_screen_click("second video"))
+            p_click.assert_called_once_with(450, 620)
+
+    def test_brain_run_actions_vision_dispatch(self):
+        with patch.object(actions, "do_gemini_ocr_copy", return_value=True) as mock_ocr, \
+                patch.object(actions, "do_gemini_screen_qa", return_value=True) as mock_qa, \
+                patch.object(actions, "do_gemini_screen_click", return_value=True) as mock_click:
+            # 1. OCR action dispatch
+            self.assertTrue(actions.run_brain_actions([{"do": "ocr", "engine": "gemini", "op": "copy"}]))
+            mock_ocr.assert_called_once()
+
+            # 2. Vision QA action dispatch
+            self.assertTrue(actions.run_brain_actions([{"do": "gemini_vision", "prompt": "what is this" }]))
+            mock_qa.assert_called_once_with("what is this")
+
+            # 3. Vision click action dispatch
+            self.assertTrue(actions.run_brain_actions([{"do": "gemini_vision", "op": "click", "target": "second video"}]))
+            mock_click.assert_called_once_with("second video")
+
+
 if __name__ == "__main__":
     unittest.main()
+

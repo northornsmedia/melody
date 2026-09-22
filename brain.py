@@ -34,6 +34,7 @@ _CACHEABLE_ACTIONS = {
     "open", "type", "press", "shell", "file_write", "file_read", "clipboard",
     "system", "click", "move", "moveto", "scroll", "browser", "window", "power",
     "kill", "slack_chat", "folder", "chrome_profile", "wait", "wait_window", "say",
+    "ocr", "gemini_vision", "vision",
 }
 _CACHE_LOCK = threading.Lock()
 _PLAN_CACHE = None
@@ -214,6 +215,8 @@ Allowed actions:
 - {"do":"python_exec","code":"<python code>"} — execute dynamic Python code for arbitrary computation, file transformation, or complex automation.
 - {"do":"wait","seconds":0.5} — pause for UI transitions, animations, or loading (0.1 to 3.0 seconds)
 - {"do":"wait_window","title":"<app or window keyword>","timeout":2.5} — wait until target window appears and is focused before typing/pressing keys
+- {"do":"ocr","engine":"local|gemini","op":"copy|click","target":"<text to click or empty for copy>"} — screen OCR! "copy" extracts visible text to clipboard, "click" finds target text on screen and clicks it.
+- {"do":"gemini_vision","prompt":"<question or request about screen>","op":"ocr|qa|click","target":"<optional target>"} — multimodal visual AI! Directly analyzes the computer screen with Gemini 2.5 Flash to answer questions, explain errors, transcribe complex layouts, or locate visual elements like "second video on YouTube".
 - {"do":"say","text":"<short confirmation summary>"} — ALWAYS speak a natural, friendly voice summary back to the user when completing actions (e.g. "Switching to Chrome.", "Opening chat with Aman Mishra in Slack.", "Created expense table in Excel.")
 - {"do":"ask","question":"<question text>","context":"chrome_profile|<other>"} — when user command is ambiguous, ask the user back to clarify and remember the context!
 - {"do":"answer","text":"<conversational reply>"} — when the user asks a question, chats, greets you ("how are you", "who is...", "what is the weather"), or wants information. Answer conversationally, concisely, and helpfully (1-2 sentences).
@@ -369,3 +372,144 @@ def understand(command: str, app_names: list, active_window: str = None, timeout
     except Exception as e:
         print(f"[brain] gateway error: {e}")
         return None
+
+
+def call_gemini_vision(prompt: str, image=None, timeout: int = 25) -> Optional[str]:
+    """Capture screen (or use provided PIL Image) and send to Gemini 2.5 Flash Vision.
+    Returns the generated text response, or None on failure.
+    """
+    key, model = get_conf()
+    if not key:
+        print("[brain] vision error: No API key configured.")
+        return None
+
+    # Grab image if not provided
+    if image is None:
+        try:
+            from PIL import ImageGrab
+            image = ImageGrab.grab()
+        except Exception as e:
+            print(f"[brain] vision screen grab error: {e}")
+            return None
+
+    try:
+        import io
+        import base64
+        # Preserve original dimensions for OCR, resize only if larger than 1920 to keep fast latency
+        orig_w, orig_h = image.size
+        max_dim = max(orig_w, orig_h)
+        if max_dim > 1920:
+            scale = 1920.0 / max_dim
+            img_to_send = image.resize((int(orig_w * scale), int(orig_h * scale)))
+        else:
+            img_to_send = image
+
+        buf = io.BytesIO()
+        img_to_send.convert("RGB").save(buf, format="JPEG", quality=85, optimize=True)
+        b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
+        data_url = f"data:image/jpeg;base64,{b64_img}"
+    except Exception as e:
+        print(f"[brain] vision image preparation error: {e}")
+        return None
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        }
+    ]
+
+    body_dict = {
+        "model": model,
+        "temperature": 0.1,
+        "max_tokens": 2048,
+        "messages": messages,
+    }
+
+    body = json.dumps(body_dict).encode("utf-8")
+
+    try:
+        req = urllib.request.Request(
+            GATEWAY_URL,
+            data=body,
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode())
+        content = data["choices"][0]["message"]["content"] or ""
+        return content.strip()
+    except Exception as e:
+        print(f"[brain] vision gateway error: {e}")
+        return None
+
+
+def gemini_screen_ocr(timeout: int = 25) -> Optional[str]:
+    """Extract all visible text from the screen using Gemini Vision."""
+    prompt = (
+        "Transcribe all readable text from this computer screen clearly and accurately. "
+        "Preserve layout, headings, code, and tables where possible. "
+        "Do not include any conversational preamble, intro, or outro; output only the extracted text."
+    )
+    return call_gemini_vision(prompt, timeout=timeout)
+
+
+def gemini_screen_qa(question: str, timeout: int = 25) -> Optional[str]:
+    """Ask a question about what is visible on screen or summarize it."""
+    prompt = (
+        f"Look at this screenshot of the computer screen and answer the user's request accurately and concisely:\n"
+        f"User request: {question}\n"
+        "Keep the explanation clear, natural, and direct (1-3 sentences unless more detail was specifically requested)."
+    )
+    return call_gemini_vision(prompt, timeout=timeout)
+
+
+def gemini_screen_locate(query: str, timeout: int = 25) -> Optional[dict]:
+    """Find the pixel coordinates of a visual element or action on screen (e.g. 'the second video')."""
+    try:
+        from PIL import ImageGrab
+        img = ImageGrab.grab()
+    except Exception as e:
+        print(f"[brain] locate grab error: {e}")
+        return None
+
+    orig_w, orig_h = img.size
+    prompt = (
+        f"Look at this screenshot of the computer screen ({orig_w}x{orig_h} resolution). "
+        f"The user wants to click/select: '{query}'. "
+        "Find the center pixel coordinates (X, Y) corresponding to this item on the screen. "
+        "Respond ONLY with a JSON object in this exact schema, nothing else:\n"
+        "```json\n"
+        '{"x": <int>, "y": <int>, "description": "<brief description of the matched item>"}\n'
+        "```"
+    )
+    raw = call_gemini_vision(prompt, image=img, timeout=timeout)
+    if not raw:
+        return None
+
+    data = _extract_json(raw)
+    if data and "x" in data and "y" in data:
+        try:
+            return {
+                "x": int(data["x"]),
+                "y": int(data["y"]),
+                "description": str(data.get("description", query)),
+            }
+        except Exception:
+            pass
+
+    # Regex fallback
+    m = re.search(r'"x"\s*:\s*(\d+).*?"y"\s*:\s*(\d+)', raw, re.S)
+    if m:
+        try:
+            return {
+                "x": int(m.group(1)),
+                "y": int(m.group(2)),
+                "description": query,
+            }
+        except Exception:
+            pass
+    return None
+

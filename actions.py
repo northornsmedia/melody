@@ -758,6 +758,71 @@ def do_ocr_click(target_text: str) -> bool:
         print(f"[melody] [ocr] click error: {e}")
         return False
 
+def do_gemini_ocr_copy() -> bool:
+    """Capture screen, run Gemini Vision OCR, and copy extracted text to clipboard."""
+    try:
+        import brain
+        speaker.say("Reading screen with Gemini...")
+        print("[melody] [gemini-ocr] capturing screen and analyzing with Gemini 2.5 Flash...")
+        text = brain.gemini_screen_ocr()
+        text = (text or "").strip()
+        if not text:
+            speaker.say("Could not extract text from screen with Gemini.")
+            print("[melody] [gemini-ocr] no text recognized or error occurred.")
+            return False
+        import pyperclip
+        pyperclip.copy(text)
+        speaker.say("Screen text transcribed via Gemini and copied to clipboard.")
+        print(f"[melody] [gemini-ocr] copied {len(text)} characters to clipboard.")
+        return True
+    except Exception as e:
+        print(f"[melody] [gemini-ocr] error: {e}")
+        speaker.say("Gemini screen OCR failed.")
+        return False
+
+def do_gemini_screen_qa(question: str = None) -> bool:
+    """Ask Gemini Vision to answer a question or summarize what is visible on screen."""
+    try:
+        import brain
+        q = (question or "Summarize what is displayed on this screen in 1-2 sentences.").strip()
+        speaker.say("Analyzing screen...")
+        print(f"[melody] [gemini-vision] analyzing screen for query: {q!r}")
+        answer = brain.gemini_screen_qa(q)
+        if not answer:
+            speaker.say("Could not analyze screen with Gemini.")
+            return False
+        print(f"[melody] [gemini-vision] {answer}")
+        speaker.say(answer)
+        return True
+    except Exception as e:
+        print(f"[melody] [gemini-vision] error: {e}")
+        speaker.say("Gemini vision analysis failed.")
+        return False
+
+def do_gemini_screen_click(target: str) -> bool:
+    """Find a visual target on screen via Gemini Vision and click it."""
+    try:
+        import brain
+        target = target.strip()
+        if not target:
+            return False
+        speaker.say(f"Looking for {target}...")
+        print(f"[melody] [gemini-vision] locating '{target}' on screen...")
+        coords = brain.gemini_screen_locate(target)
+        if not coords or coords.get("x") is None or coords.get("y") is None:
+            speaker.say(f"Could not find '{target}' on screen.")
+            print(f"[melody] [gemini-vision] '{target}' not located on screen.")
+            return False
+        x, y = int(coords["x"]), int(coords["y"])
+        pyautogui.click(x, y)
+        desc = coords.get("description", target)
+        speaker.say(f"Clicked {desc}")
+        print(f"[melody] [gemini-vision] clicked {desc!r} at ({x}, {y})")
+        return True
+    except Exception as e:
+        print(f"[melody] [gemini-vision] click error: {e}")
+        return False
+
 # ---------- system / whole computer ----------
 
 def do_power(action: str):
@@ -1366,6 +1431,30 @@ def run_brain_actions(actions):
                 if not do_wait_window(title, float(a.get("timeout", 2.5))):
                     print(f"[melody] expected window did not appear: {title!r}; stopping this plan.")
                     return ran
+            elif do == "ocr":
+                engine = str(a.get("engine", "local")).lower()
+                op = str(a.get("op", "copy")).lower()
+                target = str(a.get("target", "")).strip()
+                if op == "click" and target:
+                    if engine == "gemini":
+                        do_gemini_screen_click(target)
+                    else:
+                        do_ocr_click(target)
+                else:
+                    if engine == "gemini":
+                        do_gemini_ocr_copy()
+                    else:
+                        do_ocr_copy()
+            elif do in ("gemini_vision", "vision", "screen_ai"):
+                op = str(a.get("op", "qa")).lower()
+                prompt = str(a.get("prompt", a.get("question", ""))).strip()
+                target = str(a.get("target", "")).strip()
+                if op in ("ocr", "copy"):
+                    do_gemini_ocr_copy()
+                elif op == "click" and (target or prompt):
+                    do_gemini_screen_click(target or prompt)
+                else:
+                    do_gemini_screen_qa(prompt or None)
             elif do in ("say", "speak", "feedback"):
                 do_say(str(a.get("text", "")))
             elif do == "ask":
@@ -1728,6 +1817,33 @@ def try_fast_local_intent(text: str, raw: str = None):
         do_ocr_copy()
         return True
 
+    # Visual Click via Gemini: "click the second video on screen", "open the second video", "click the [N] video"
+    m = re.match(r"^(?:please\s+)?(?:click|open|play)\s+(?:on\s+)?(?:the\s+)?(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last)\s+video(?:\s+(?:on|showing\s+on)\s+(?:the\s+)?screen)?$", text, re.IGNORECASE)
+    if m:
+        ordinal = m.group(1).lower()
+        target = f"the {ordinal} video card or thumbnail on screen"
+        if do_gemini_screen_click(target):
+            return True
+
+    m = re.match(r"^(?:please\s+)?(?:click\s+with\s+gemini|gemini\s+click)\s+(.+)$", text, re.IGNORECASE)
+    if m:
+        if do_gemini_screen_click(m.group(1).strip()):
+            return True
+
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(?:screen\s+par\s+)?(pehla|dusra|teesra|chautha|first|second|third)\s+video\s+(?:chalao|kholo|play\s*karo|click\s*karo)$", text, re.IGNORECASE)
+    if m:
+        ordinal = m.group(1).lower()
+        target = f"{ordinal} video"
+        if do_gemini_screen_click(target):
+            return True
+
+    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:स्क्रीन\s+पर\s+)?(पहला|दूसरा|तीसरा|चौथा)\s+वीडियो\s+(?:चलाओ|खोलो|क्लिक\s*करो)$", text)
+    if m:
+        ordinal = m.group(1)
+        target = f"{ordinal} video"
+        if do_gemini_screen_click(target):
+            return True
+
     # OCR Screen click: "click where it says [word]", "click on [word]", "[word] par click karo"
     m = re.match(r"^(?:please\s+)?(?:click\s+(?:on\s+)?(?:where\s+it\s+says\s+|the\s+text\s+|button\s+)?)(.+)$", text, re.IGNORECASE)
     if m:
@@ -1749,6 +1865,53 @@ def try_fast_local_intent(text: str, raw: str = None):
         if target:
             if do_ocr_click(target):
                 return True
+
+    # Gemini / AI Screen OCR: English, Hinglish, Devanagari
+    if re.match(r"^(?:please\s+)?(?:gemini\s+ocr|ai\s+ocr|(?:copy|read|extract|transcribe)\s+(?:the\s+)?screen(?:\s+text)?\s+with\s+(?:gemini|ai)|gemini\s+(?:copy|read|extract|transcribe)\s+(?:the\s+)?screen(?:\s+text)?)$", text, re.IGNORECASE):
+        do_gemini_ocr_copy()
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:gemini\s+se\s+screen(?:\s+ka\s+text)?\s+copy\s*karo|ai\s+se\s+screen\s+copy\s*karo|gemini\s+ocr\s*karo)$", text, re.IGNORECASE):
+        do_gemini_ocr_copy()
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:जेमिनी\s+से\s+स्क्रीन(?:\s+का\s+टेक्स्ट)?\s+कॉपी\s*करो|एआई\s+से\s+स्क्रीन\s+कॉपी\s*करो|जेमिनी\s+ओसीआर\s*करो)$", text):
+        do_gemini_ocr_copy()
+        return True
+
+    # Screen Visual Understanding / Q&A: "what is on my screen", "summarize my screen", "explain this error"
+    if re.match(r"^(?:please\s+)?(?:what\s+(?:is|'s)\s+on\s+(?:my\s+|the\s+)?screen|look\s+at\s+(?:my\s+|the\s+)?screen|describe\s+(?:my\s+|the\s+)?screen|summarize\s+(?:my\s+|the\s+)?screen|what\s+does\s+(?:my\s+|the\s+)?screen\s+show)$", text, re.IGNORECASE):
+        do_gemini_screen_qa("Summarize what is currently displayed on this screen in 1-2 concise sentences.")
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:what\s+is\s+this\s+error|explain\s+this\s+error(?:\s+on\s+screen)?|what\s+does\s+this\s+error\s+mean|fix\s+this\s+error)$", text, re.IGNORECASE):
+        do_gemini_screen_qa("Explain the error or problem shown on this screen clearly and suggest a solution.")
+        return True
+
+    m = re.match(r"^(?:please\s+)?(?:look\s+at\s+(?:the\s+|my\s+)?screen\s+and\s+(?:tell\s+me\s+)?|ask\s+gemini\s+(?:about\s+(?:the\s+|my\s+)?screen\s+)?)(.+)$", text, re.IGNORECASE)
+    if m:
+        q = m.group(1).strip()
+        if q and len(q) > 3 and not any(q.startswith(k) for k in ("open ", "close ", "run ", "start ")):
+            do_gemini_screen_qa(q)
+            return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:screen\s+par\s+kya\s+hai|screen\s+par\s+kya\s+chal\s*raha\s*hai|screen\s+dekho\s*aur\s*batao)$", text, re.IGNORECASE):
+        do_gemini_screen_qa("Screen par kya dikh raha hai summary batao.")
+        return True
+
+    m = re.match(r"^(?:kripya\s+|zara\s+)?screen\s+dekh(?:kar|\s*ke)\s*batao\s+(.+)$", text, re.IGNORECASE)
+    if m:
+        do_gemini_screen_qa(m.group(1).strip())
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:स्क्रीन\s+पर\s+क्या\s+है|स्क्रीन\s+पर\s+क्या\s+चल\s*रहा\s*है|स्क्रीन\s+देखकर\s*बताओ)$", text):
+        do_gemini_screen_qa("स्क्रीन पर क्या दिख रहा है संक्षेप में बताइए।")
+        return True
+
+    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?स्क्रीन\s+देखकर\s*बताओ\s+(.+)$", text)
+    if m:
+        do_gemini_screen_qa(m.group(1).strip())
+        return True
 
     return None
 
