@@ -9,6 +9,11 @@
   "energy_threshold": null,
   "mic_device": null,
   "tts": true,
+  "stt": {
+    "language": "auto",
+    "task": "translate",
+    "multilingual_prompt": true
+  },
   "groq": {
     "key": ""
   },

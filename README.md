@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
 [![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6.svg)](https://www.microsoft.com/windows)
-[![Tests: 40 Passed](https://img.shields.io/badge/tests-40%2F40%20passing-success.svg)](tests/)
+[![Tests: 48 Passed](https://img.shields.io/badge/tests-48%2F48%20passing-success.svg)](tests/)
 [![Latency: <1ms Offline](https://img.shields.io/badge/local%20latency-%3C1ms-orange.svg)](#benchmarks)
 
 **Melody** is a hybrid, low-latency AI voice assistant and desktop automation copilot engineered specifically for Windows. It marries sub-millisecond local regex execution, semantic gateway intent classification, and large language model reasoning (Gemini 2.5 Flash) to give you instant desktop control with intelligent multi-step task execution.

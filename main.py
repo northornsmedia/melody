@@ -58,6 +58,9 @@ def strip_wake(text: str):
             f"okay {w}", f"okay, {w}",
             f"hi {w}", f"hi, {w}",
             f"hello {w}", f"hello, {w}",
+            f"suno {w}", f"suno, {w}",
+            f"arre {w}", f"arre, {w}",
+            f"are {w}", f"are, {w}",
         ]
         for prefix in prefixes:
             if t.startswith(prefix):
@@ -168,6 +171,11 @@ def run_voice_whisper(device=None, ui=None, energy_threshold=None):
 
     dev = CONFIG_MIC if device is None else device
 
+    stt_cfg = CONFIG.get("stt", {}) or {}
+    stt_lang = stt_cfg.get("language", "auto")
+    stt_task = stt_cfg.get("task", "translate")
+    use_multi_prompt = bool(stt_cfg.get("multilingual_prompt", True))
+
     # Dynamic vocabulary priming from indexed apps on this PC
     known_apps = ", ".join(list(APP_MAP.keys())[:35])
     WHISPER_PROMPT = (
@@ -178,8 +186,10 @@ def run_voice_whisper(device=None, ui=None, energy_threshold=None):
         "Move mouse, click, right click, double click, scroll up, scroll down. "
         "New tab, close tab, refresh, go back, close window, minimize window, maximize window."
     )
+    if use_multi_prompt:
+        WHISPER_PROMPT += " Suno melody, chrome kholo, notepad band karo, gaana bajao, volume badhao, awaaz kam karo."
 
-    print(f"[melody] loading whisper '{WHISPER_MODEL}'...")
+    print(f"[melody] loading whisper '{WHISPER_MODEL}' (lang={stt_lang}, task={stt_task})...")
     try:
         model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
     except Exception as e:
@@ -225,9 +235,11 @@ def run_voice_whisper(device=None, ui=None, energy_threshold=None):
             audio = np.clip(audio * norm_factor, -32768.0, 32767.0)
         audio = audio / 32768.0
 
+        whisper_lang = None if stt_lang in ("auto", None) else str(stt_lang).strip()
         segs, _ = model.transcribe(
             audio,
-            language="en",
+            language=whisper_lang,
+            task=stt_task,
             beam_size=1,
             condition_on_previous_text=False,
             initial_prompt=WHISPER_PROMPT,
@@ -356,10 +368,17 @@ def run_voice_groq(device=None, ui=None, energy_threshold=None):
     MIN_SPEECH = 0.35
     MAX_SPEECH = 10.0
 
+    stt_cfg = CONFIG.get("stt", {}) or {}
+    stt_lang = stt_cfg.get("language", "auto")
+    stt_task = stt_cfg.get("task", "translate")
+    use_multi_prompt = bool(stt_cfg.get("multilingual_prompt", True))
+
     known_apps = ", ".join(list(APP_MAP.keys())[:30])
     prompt = f"Melody, hey Melody, type, press enter, open {known_apps}, close window, search."
+    if use_multi_prompt:
+        prompt += " Suno melody, chrome kholo, notepad band karo, gaana bajao, volume badhao."
 
-    print("=== Melody VOICE mode (Groq Whisper Large v3, online 150ms) ===")
+    print(f"=== Melody VOICE mode (Groq Whisper Large v3, online 150ms, lang={stt_lang}, task={stt_task}) ===")
     print(f"Wake words: {WAKE_WORDS} | mic device: {dev} | cloud: Groq Large v3")
     print("Say e.g. 'melody type hello world' / 'melody open chrome'\n")
 
@@ -384,10 +403,12 @@ def run_voice_groq(device=None, ui=None, energy_threshold=None):
             wf.writeframes(pcm.tobytes())
         wav_bytes = wio.getvalue()
 
+        endpoint = "https://api.groq.com/openai/v1/audio/translations" if stt_task == "translate" else "https://api.groq.com/openai/v1/audio/transcriptions"
         boundary = "----MelodyGroqBoundary"
         body = bytearray()
         body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-large-v3\r\n".encode())
-        body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n".encode())
+        if stt_lang not in ("auto", None) and endpoint.endswith("transcriptions"):
+            body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{stt_lang}\r\n".encode())
         body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{prompt}\r\n".encode())
         body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n".encode())
         body.extend(wav_bytes)
@@ -395,7 +416,7 @@ def run_voice_groq(device=None, ui=None, energy_threshold=None):
 
         try:
             req = urllib.request.Request(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
+                endpoint,
                 data=bytes(body),
                 headers={
                     "Authorization": f"Bearer {groq_key}",

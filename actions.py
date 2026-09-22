@@ -1553,6 +1553,53 @@ def try_fast_local_intent(text: str, raw: str = None):
             do_type(m.group(1).strip())
             return True
 
+    # Hinglish app launch / open: "chrome kholo", "notepad open karo", "calculator chalu karo"
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(.*?)\s+(?:kholo|open\s*karo|chalu\s*karo)$", text, re.IGNORECASE)
+    if m:
+        target = m.group(1).strip()
+        if target:
+            resolved = resolve_app_name(target) or resolve_app_name(target, fuzzy=True) or target
+            do_open(resolved)
+            return True
+
+    # Hinglish mute: "volume mute karo", "awaaz band karo", "chup ho jao"
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(?:(?:volume|awaaz|sound)\s+(?:chup\s*karo|mute\s*karo|band\s*karo)|chup\s*(?:ho\s*jao|raho))$", text, re.IGNORECASE)
+    if m:
+        do_system("mute")
+        return True
+
+    # Hinglish volume up: "volume badhao", "awaaz tez karo", "awaaz badhao", "volume up karo"
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(?:volume|awaaz|sound)\s+(?:badhao|tez\s*karo|up\s*karo|badha\s*do)$", text, re.IGNORECASE)
+    if m:
+        do_system("vol_up")
+        return True
+
+    # Hinglish volume down: "volume kam karo", "awaaz kam karo", "volume down karo", "awaaz dheere karo"
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(?:volume|awaaz|sound)\s+(?:kam\s*karo|down\s*karo|ghatao|dheere\s*karo|kam\s*kar\s*do)$", text, re.IGNORECASE)
+    if m:
+        do_system("vol_down")
+        return True
+
+    # Hinglish media / song play: "gaana chalao", "song bajao", "music chalao"
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(?:gaana|song|video|music)\s+(?:chalao|bajao|play\s*karo)$", text, re.IGNORECASE)
+    if m:
+        do_system("play_pause")
+        return True
+
+    # Hinglish app close: "chrome band karo", "notepad hatao"
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(.*?)\s+(?:band\s*karo|hatao|close\s*karo)$", text, re.IGNORECASE)
+    if m:
+        target = m.group(1).strip()
+        if target in ("awaaz", "volume", "sound"):
+            do_system("mute")
+            return True
+        if target in ("ise", "isey", "window", "ye", "yeh", "this", "it", ""):
+            do_close_window()
+            return True
+        resolved = resolve_app_name(target) or resolve_app_name(target, fuzzy=True) or target
+        do_kill(resolved)
+        return True
+
     return None
 
 
@@ -1589,11 +1636,11 @@ def parse_and_run(raw: str) -> bool:
 _CONFIG_WAKE_WORDS = [w.lower() for w in CONFIG.get("wake_words", ["melody"])]
 _WAKE_PATTERN = r"|".join(re.escape(w) for w in _CONFIG_WAKE_WORDS)
 _WAKE_PREFIX_RE = re.compile(
-    r"^(?:hey\s+|hi\s+|hello\s+|ok\s+|okay\s+|dear\s+)?(?:" + _WAKE_PATTERN + r")\b[\s,:;.-]*",
+    r"^(?:hey\s+|hi\s+|hello\s+|ok\s+|okay\s+|dear\s+|suno\s+|arre\s+|are\s+)?(?:" + _WAKE_PATTERN + r")\b[\s,:;.-]*",
     re.IGNORECASE
 )
 _CONV_PREFIX_RE = re.compile(
-    r"^(?:please\s+|kindly\s+|can you\s+|could you\s+|would you\s+"
+    r"^(?:please\s+|kindly\s+|kripya\s+|zara\s+|can you\s+|could you\s+|would you\s+"
     r"|will you\s+|do you mind\s+|i want you to\s+|i want to\s+|we want to\s+"
     r"|now\s+|just\s+|right now\s+|help me\s+|go ahead and\s+|can we\s+)[\s,:;.-]*",
     re.IGNORECASE
@@ -1985,6 +2032,9 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     m = re.match(r"^(?:on\s+youtube\s+)?(?:play|song)\s+(.+?)(?:\s+on\s+youtube)?$", text)
     if m and m.group(1).strip():
         song_query = m.group(1).strip()
+        if song_query.lower() in ("bajao", "chalao", "play", "pause", "play karo"):
+            do_system("play_pause")
+            return True
         song_query = re.sub(r"^(?:the\s+song|song|track)\s+", "", song_query).strip()
         query = urllib.parse.quote_plus(song_query)
         speaker.say(f"Playing {song_query} on YouTube")

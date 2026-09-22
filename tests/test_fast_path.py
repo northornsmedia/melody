@@ -451,5 +451,65 @@ class BuildPhaseTests(unittest.TestCase):
             brain._PLAN_CACHE = old_cache
 
 
+class HinglishIntentTests(unittest.TestCase):
+    def setUp(self):
+        self._jev_patch = patch("jev.route", return_value=None)
+        self._jev_patch.start()
+
+    def tearDown(self):
+        self._jev_patch.stop()
+        actions._PENDING_CONTEXT = None
+        actions._PENDING_QUESTION = None
+        actions._PENDING_TIME = 0.0
+
+    def test_hinglish_open_app_stays_local(self):
+        with patch.object(actions, "do_open") as opened, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("chrome kholo"))
+            opened.assert_called_with("chrome")
+
+            self.assertTrue(actions.parse_and_run("notepad open karo"))
+            opened.assert_called_with("notepad")
+
+            self.assertTrue(actions.parse_and_run("calculator chalu karo"))
+            opened.assert_called_with("calculator")
+
+    def test_hinglish_close_app_stays_local(self):
+        with patch.object(actions, "do_kill") as kill_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("chrome band karo"))
+            kill_patch.assert_called_with("chrome")
+
+            self.assertTrue(actions.parse_and_run("notepad hatao"))
+            kill_patch.assert_called_with("notepad")
+
+    def test_hinglish_media_controls_stay_local(self):
+        with patch.object(actions, "do_system") as sys_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("gaana chalao"))
+            sys_patch.assert_called_with("play_pause")
+
+            self.assertTrue(actions.parse_and_run("song bajao"))
+            sys_patch.assert_called_with("play_pause")
+
+            self.assertTrue(actions.parse_and_run("volume badhao"))
+            sys_patch.assert_called_with("vol_up")
+
+            self.assertTrue(actions.parse_and_run("awaaz kam karo"))
+            sys_patch.assert_called_with("vol_down")
+
+            self.assertTrue(actions.parse_and_run("awaaz band karo"))
+            sys_patch.assert_called_with("mute")
+
+    def test_suno_melody_wake_word_and_conversational_prefixes(self):
+        with patch.object(actions, "do_open") as opened, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("suno melody, chrome kholo"))
+            opened.assert_called_with("chrome")
+
+            self.assertTrue(actions.parse_and_run("arre melody, kripya notepad kholo"))
+            opened.assert_called_with("notepad")
+
+
 if __name__ == "__main__":
     unittest.main()
