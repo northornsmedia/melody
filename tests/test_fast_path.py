@@ -510,6 +510,39 @@ class HinglishIntentTests(unittest.TestCase):
             self.assertTrue(actions.parse_and_run("arre melody, kripya notepad kholo"))
             opened.assert_called_with("notepad")
 
+    def test_devanagari_open_app_stays_local(self):
+        with patch.object(actions, "do_open") as opened, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("क्रोम खोलो"))
+            opened.assert_called_with("chrome")
+
+            self.assertTrue(actions.parse_and_run("नोटपैड खोलिए"))
+            opened.assert_called_with("notepad")
+
+    def test_devanagari_close_app_stays_local(self):
+        with patch.object(actions, "do_kill") as kill_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("क्रोम बंद करो"))
+            kill_patch.assert_called_with("chrome")
+
+            self.assertTrue(actions.parse_and_run("नोटपैड हटाओ"))
+            kill_patch.assert_called_with("notepad")
+
+    def test_devanagari_media_and_volume_controls(self):
+        with patch.object(actions, "do_system") as sys_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("गाना चलाओ"))
+            sys_patch.assert_called_with("play_pause")
+
+            self.assertTrue(actions.parse_and_run("आवाज़ बढ़ाओ"))
+            sys_patch.assert_called_with("vol_up")
+
+            self.assertTrue(actions.parse_and_run("आवाज़ कम करो"))
+            sys_patch.assert_called_with("vol_down")
+
+            self.assertTrue(actions.parse_and_run("आवाज़ बंद करो"))
+            sys_patch.assert_called_with("mute")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -106,11 +106,35 @@ def _fuzzy(word: str, choices, cutoff: float = 0.72):
     return m[0] if m else word
 
 
+_MULTILINGUAL_APP_ALIASES = {
+    "क्रोम": "chrome",
+    "गूगल क्रोम": "chrome",
+    "गूगल": "chrome",
+    "नोटपैड": "notepad",
+    "कैलकुलेटर": "calculator",
+    "कैलक": "calculator",
+    "एक्सेल": "excel",
+    "वर्ड": "word",
+    "स्पॉटिफ़ाई": "spotify",
+    "स्पॉटीफाई": "spotify",
+    "स्पॉटिफाई": "spotify",
+    "टर्मिनल": "terminal",
+    "कमांड प्रॉम्प्ट": "cmd",
+    "फ़ाइलें": "explorer",
+    "फाइलें": "explorer",
+    "सेटिंग्स": "settings",
+    "सेटिंग": "settings",
+    "स्लैक": "slack",
+}
+
+
 def resolve_app_name(name: str, fuzzy: bool = False):
     """Resolve an app alias with O(1) exact/normalized lookup and cached fuzzy fallback."""
     query = " ".join(str(name).strip().lower().split())
     if not query:
         return None
+    if query in _MULTILINGUAL_APP_ALIASES:
+        return _MULTILINGUAL_APP_ALIASES[query]
     if query in APP_MAP:
         return query
     if query in _SYSTEM_SHORTCUTS:
@@ -1594,6 +1618,52 @@ def try_fast_local_intent(text: str, raw: str = None):
             do_system("mute")
             return True
         if target in ("ise", "isey", "window", "ye", "yeh", "this", "it", ""):
+            do_close_window()
+            return True
+        resolved = resolve_app_name(target) or resolve_app_name(target, fuzzy=True) or target
+        do_kill(resolved)
+        return True
+    # Devanagari mute: "आवाज़ बंद करो", "चुप हो जाओ", "म्यूट करो"
+    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:(?:आवाज़|आवाज|ध्वनि)\s*(?:बंद\s*करो|म्यूट\s*करो)|चुप\s*(?:हो\s*जाओ|रहो))$", text)
+    if m:
+        do_system("mute")
+        return True
+
+    # Devanagari volume up: "आवाज़ बढ़ाओ", "आवाज तेज करो"
+    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:आवाज़|आवाज|ध्वनि)\s*(?:बढ़ाओ|बढाओ|तेज़\s*करो|तेज\s*करो)$", text)
+    if m:
+        do_system("vol_up")
+        return True
+
+    # Devanagari volume down: "आवाज़ कम करो", "आवाज धीमी करो"
+    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:आवाज़|आवाज|ध्वनि)\s*(?:कम\s*करो|घटाओ|धीमी\s*करो)$", text)
+    if m:
+        do_system("vol_down")
+        return True
+
+    # Devanagari media controls: "गाना चलाओ", "संगीत बजाओ"
+    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:गाना|गीत|संगीत|वीडियो)\s*(?:चलाओ|बजाओ)$", text)
+    if m:
+        do_system("play_pause")
+        return True
+
+    # Devanagari app launch: "क्रोम खोलो", "नोटपैड खोलिए", "कैलकुलेटर चालू करो"
+    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(.*?)\s*(?:खोलो|खोलिए|चालू\s*करो)$", text)
+    if m:
+        target = m.group(1).strip()
+        if target:
+            resolved = resolve_app_name(target) or resolve_app_name(target, fuzzy=True) or target
+            do_open(resolved)
+            return True
+
+    # Devanagari app close: "क्रोम बंद करो", "नोटपैड हटाओ"
+    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(.*?)\s*(?:बंद\s*करो|हटाओ)$", text)
+    if m:
+        target = m.group(1).strip()
+        if target in ("आवाज़", "आवाज", "ध्वनि"):
+            do_system("mute")
+            return True
+        if target in ("इसे", "यह", "विंडो", "खिड़की", ""):
             do_close_window()
             return True
         resolved = resolve_app_name(target) or resolve_app_name(target, fuzzy=True) or target

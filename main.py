@@ -627,6 +627,12 @@ def run_voice_vosk(device=None, ui=None):
         print("Run: python download_model.py")
         sys.exit(1)
 
+    stt_cfg = CONFIG.get("stt", {}) or {}
+    stt_lang = (stt_cfg.get("language") or "").strip().lower()
+    if stt_lang in ("hi", "hindi") and "en-us" in MODEL_DIR.lower():
+        print(f"\n[melody] WARNING: STT language is configured as '{stt_lang}', but active Vosk model at '{MODEL_DIR}' is English-only.")
+        print("[melody] WARNING: Vosk cannot transcribe Hindi. Use '--engine whisper' or '--engine groq' for multilingual Hindi support.\n")
+
     print(f"[melody] loading offline model from {MODEL_DIR} ... (takes a few seconds)")
     model = Model(MODEL_DIR)
     # Grammar boost: bias Vosk toward our command vocabulary (big accuracy win on small model)

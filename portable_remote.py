@@ -327,6 +327,37 @@ class MelodyRemoteApp:
 
 
 def main():
+    test_cmd = os.environ.get("MELODY_TEST_CMD")
+    test_cmd_idx = -1
+    for idx, arg in enumerate(sys.argv):
+        if arg == "--test-cmd" or arg.startswith("--test-cmd"):
+            test_cmd_idx = idx
+            break
+    if test_cmd_idx != -1:
+        cmd_args = sys.argv[test_cmd_idx + 1:]
+        test_cmd = " ".join(cmd_args) if cmd_args else "chrome kholo"
+
+    if test_cmd:
+        cmd = test_cmd.strip()
+        log_path = r"c:\Users\User\melody\smoke_test_result.txt"
+        def _write_log(txt):
+            try:
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write(txt + "\n")
+                    f.flush()
+            except Exception:
+                pass
+
+        _write_log(f"[smoke-test] ENTERED test_cmd={cmd!r} argv={sys.argv!r}")
+        try:
+            import actions
+            res = actions.parse_and_run(cmd)
+            _write_log(f"[smoke-test] command={cmd!r} result={res}")
+            code = 0 if res else 1
+        except Exception as e:
+            _write_log(f"[smoke-test] exception={e!r}")
+            code = 2
+        os._exit(code)
     _enable_high_dpi()
     root = tk.Tk()
     _enable_dark_title_bar(root)
@@ -334,5 +365,4 @@ def main():
     root.mainloop()
 
 
-if __name__ == "__main__":
-    main()
+main()

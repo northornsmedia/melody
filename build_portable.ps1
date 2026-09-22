@@ -15,6 +15,7 @@ python -m PyInstaller `
   --add-data "melody_logo.ico;." `
   --add-binary "cloudflared.exe;." `
   --hidden-import melody_logo_data `
+  --hidden-import actions `
   --hidden-import brain `
   --hidden-import jev `
   --hidden-import qrcode `
