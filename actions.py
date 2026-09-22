@@ -1,0 +1,2066 @@
+"""Actions for Melody voice agent — keyboard, mouse, apps, windows. Silent (print only)."""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+import webbrowser
+
+import pyautogui
+import pyperclip
+
+pyautogui.FAILSAFE = False
+pyautogui.PAUSE = 0.05
+
+def _find_config():
+    candidates = [
+        os.path.join(os.path.dirname(sys.executable), "config.json") if getattr(sys, "frozen", False) else None,
+        os.path.join(getattr(sys, "_MEIPASS", ""), "config.json") if hasattr(sys, "_MEIPASS") else None,
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"),
+    ]
+    for c in candidates:
+        if c and os.path.exists(c):
+            return c
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+
+CONFIG_PATH = _find_config()
+
+def load_config():
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+CONFIG = load_config()
+try:
+    from app_index import load_index as _load_index
+    _AUTO_APPS = _load_index()
+    print(f"[melody] app index: {len(_AUTO_APPS)} auto-discovered apps ready.")
+except Exception as e:
+    _AUTO_APPS = {}
+    print(f"[melody] app index unavailable ({e}), using config.json only.")
+# config.json entries win over auto-discovered ones
+APP_MAP = {**{k.lower(): v for k, v in _AUTO_APPS.items()},
+           **{k.lower(): v for k, v in CONFIG.get("apps", {}).items()}}
+TYPE_DELAY = CONFIG.get("type_delay", 0.02)
+ACTION_SETTLE_DELAY = max(0.0, float(CONFIG.get("action_settle_delay", 0.03)))
+pyautogui.PAUSE = ACTION_SETTLE_DELAY
+
+
+def _normalize_app_key(name):
+    return re.sub(r"[^a-z0-9]+", "", str(name).lower())
+
+
+# Constant-time lookup for spelling variants such as "visual-studio code".
+_APP_NORMALIZED = {}
+for _app_name in APP_MAP:
+    _APP_NORMALIZED.setdefault(_normalize_app_key(_app_name), _app_name)
+_APP_FUZZY_CACHE = {}
+
+import speaker
+speaker.set_enabled(CONFIG.get("tts", True))
+
+# ---------- STT error correction (fuzzy) ----------
+# Small models mishear verbs/keys ("tight" for "type", "inner" for "enter").
+# Fix them here so commands still work even with imperfect transcription.
+
+import difflib as _difflib
+
+_KNOWN_VERBS = ["type", "press", "open", "close", "move", "click", "scroll",
+                "search", "go", "new", "next", "previous", "refresh", "back",
+                "forward", "switch", "minimize", "maximize", "lock", "find",
+                "launch", "start", "run", "visit", "stop", "quit", "exit",
+                "shutdown", "restart", "reboot", "sleep", "kill", "terminate",
+                "choose", "select", "pick", "terminal", "powershell", "cmd", "shell", "execute"]
+_KNOWN_KEYS = ["enter", "tab", "escape", "space", "backspace", "delete",
+               "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+               "windows", "alt", "ctrl", "shift",
+               "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"]
+_HARD_FIXES = {
+    # verb mishearings (first word)
+    "tight": "type", "tide": "type", "tied": "type", "tie": "type", "tip": "type",
+    "tape": "type", "pipe": "type",
+    "breast": "press", "pressed": "press", "prices": "press", "priest": "press",
+    "hope": "open", "opened": "open", "opening": "open",
+    "clothes": "close", "closed": "close", "closing": "close",
+    "stick": "click", "kick": "click", "clip": "click", "lick": "click", "clcik": "click", "clik": "click", "ckick": "click",
+    "school": "scroll", "skull": "scroll", "stroll": "scroll",
+    "score": "scroll",
+    "puc": "play",
+    "chorme": "chrome", "crom": "chrome",
+    # key mishearings (after "press")
+    "inner": "enter", "inter": "enter", "centre": "enter", "into": "enter", "antar": "enter",
+    "tap": "tab", "top": "tab",
+    "escapee": "escape", "except": "escape",
+    "spice": "space", "spicey": "space",
+    "delight": "delete", "the lead": "delete",
+    "wind": "windows", "window": "windows",
+    "control": "ctrl",
+    "alter": "alt",
+}
+_APP_NAMES = []  # filled lazily from APP_MAP
+
+
+def _fuzzy(word: str, choices, cutoff: float = 0.72):
+    m = _difflib.get_close_matches(word, choices, n=1, cutoff=cutoff)
+    return m[0] if m else word
+
+
+def resolve_app_name(name: str, fuzzy: bool = False):
+    """Resolve an app alias with O(1) exact/normalized lookup and cached fuzzy fallback."""
+    query = " ".join(str(name).strip().lower().split())
+    if not query:
+        return None
+    if query in APP_MAP:
+        return query
+    if query in _SYSTEM_SHORTCUTS:
+        return query
+    normalized = _normalize_app_key(query)
+    exact = _APP_NORMALIZED.get(normalized)
+    if exact:
+        return exact
+    for sc in _SYSTEM_SHORTCUTS:
+        if _normalize_app_key(sc) == normalized:
+            return sc
+    if not fuzzy:
+        return None
+    if query not in _APP_FUZZY_CACHE:
+        all_choices = list(APP_MAP.keys()) + list(_SYSTEM_SHORTCUTS.keys())
+        matches = _difflib.get_close_matches(query, all_choices, n=1, cutoff=0.65)
+        _APP_FUZZY_CACHE[query] = matches[0] if matches else None
+    return _APP_FUZZY_CACHE[query]
+
+
+def fix_stt(raw: str) -> str:
+    """Correct common STT mishearings. Returns corrected lowercase string."""
+    global _APP_NAMES
+    text = raw.strip().lower()
+    if not text:
+        return text
+    words = text.split()
+    # 1) hard fixes on first word (verb)
+    if words[0] in _HARD_FIXES and words[0] not in _KNOWN_VERBS:
+        words[0] = _HARD_FIXES[words[0]]
+    else:
+        fw = _fuzzy(words[0], _KNOWN_VERBS)
+        # only auto-replace if close AND original isn't already a known word
+        if fw != words[0] and words[0] not in _KNOWN_VERBS:
+            words[0] = fw
+    # 2) "press <key...>": fix each key token
+    if words[0] == "press" and len(words) > 1:
+        fixed = []
+        for w in words[1:]:
+            if w in ("plus", "+", "and", "then"):
+                fixed.append(w)
+                continue
+            if w in _HARD_FIXES:
+                fixed.append(_HARD_FIXES[w])
+            else:
+                fixed.append(_fuzzy(w, _KNOWN_KEYS))
+        words[1:] = fixed
+    # 3) "open <app>": fuzzy match app name (leave "run <cmd>" alone for shell commands)
+    if words[0] in ("open", "launch", "start") and len(words) > 1:
+        if not _APP_NAMES:
+            _APP_NAMES = list(APP_MAP.keys())
+        candidate = " ".join(words[1:])
+        if " and " not in candidate:
+            best = resolve_app_name(candidate, fuzzy=True) or candidate
+            if best != candidate:
+                words = [words[0]] + best.split()
+    corrected = " ".join(words)
+    if corrected != text:
+        print(f"[melody] heard {text!r} -> corrected to {corrected!r}")
+    return corrected
+
+# ---------- low-level actions ----------
+
+def do_type(text: str):
+    """Write/type text into active window.
+    Uses clipboard paste for fast, 100% accurate multiline/unicode dictation,
+    restoring previous clipboard content afterwards."""
+    text = str(text)
+    if not text:
+        print("[melody] nothing to type.")
+        return
+    print(f"[melody] writing ({len(text)} chars): {text[:60]!r}...")
+    try:
+        # Use clipboard paste for multiline, code, or longer texts to ensure speed and 100% fidelity
+        if len(text) > 8 or "\n" in text or any(ord(c) > 127 for c in text):
+            old_clip = None
+            try:
+                old_clip = pyperclip.paste()
+            except Exception:
+                pass
+            pyperclip.copy(text)
+            time.sleep(0.04)
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(0.05)
+            if old_clip is not None:
+                try:
+                    pyperclip.copy(old_clip)
+                except Exception:
+                    pass
+        else:
+            pyautogui.typewrite(text, interval=TYPE_DELAY)
+    except Exception:
+        try:
+            pyautogui.typewrite(text, interval=TYPE_DELAY)
+        except Exception as e:
+            print(f"[melody] write failed: {e}")
+
+def normalize_key(name: str) -> str:
+    name = name.strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+    aliases = {
+        "enter": "enter", "return": "enter",
+        "tab": "tab",
+        "esc": "esc", "escape": "esc",
+        "space": "space", "spacebar": "space",
+        "backspace": "backspace", "back": "backspace",
+        "delete": "delete", "del": "delete",
+        "up": "up", "down": "down", "left": "left", "right": "right",
+        "home": "home", "end": "end", "pageup": "pageup", "pagedown": "pagedown",
+        "capslock": "capslock", "win": "win", "windows": "win", "start": "win",
+        "alt": "alt", "ctrl": "ctrl", "control": "ctrl", "shift": "shift",
+        "f1": "f1", "f2": "f2", "f3": "f3", "f4": "f4", "f5": "f5",
+        "f6": "f6", "f7": "f7", "f8": "f8", "f9": "f9", "f10": "f10",
+        "f11": "f11", "f12": "f12",
+        "volumeup": "volumeup", "volup": "volumeup",
+        "volumedown": "volumedown", "voldown": "volumedown",
+        "volumemute": "volumemute", "mute": "volumemute",
+        "printscreen": "printscreen", "prtsc": "printscreen",
+    }
+    return aliases.get(name, name)
+
+def do_press(spec: str):
+    """spec like 'enter', 'ctrl + c', 'alt + tab', 'win + d'"""
+    spec = spec.strip().lower()
+    if not spec:
+        print("[melody] nothing to press.")
+        return
+    # split combos on +, comma, 'then', 'and'
+    spec = spec.replace(" then ", "+").replace(" and ", "+").replace(",", "+")
+    parts = [normalize_key(p) for p in re.split(r"\s*\+\s*|\s+", spec) if p and p not in ("plus",)]
+    # filter empties, keep valid-ish
+    parts = [p for p in parts if p]
+    if not parts:
+        print("[melody] nothing to press.")
+        return
+    print(f"[melody] pressing: {' + '.join(parts)}")
+    try:
+        if len(parts) == 1:
+            pyautogui.press(parts[0])
+        else:
+            pyautogui.hotkey(*parts)
+    except Exception as e:
+        print(f"[melody] key error: {e} (tried {parts})")
+
+_SYSTEM_SHORTCUTS = {
+    "settings": "ms-settings:",
+    "windows settings": "ms-settings:",
+    "bluetooth": "ms-settings:bluetooth",
+    "wifi": "ms-settings:network-wifi",
+    "network": "ms-settings:network",
+    "sound": "ms-settings:sound",
+    "sound settings": "ms-settings:sound",
+    "display": "ms-settings:display",
+    "display settings": "ms-settings:display",
+    "battery": "ms-settings:batterysaver",
+    "apps": "ms-settings:appsfeatures",
+    "installed apps": "ms-settings:appsfeatures",
+    "task manager": "taskmgr",
+    "control panel": "control",
+    "file explorer": "explorer",
+    "explorer": "explorer",
+    "cmd": "cmd",
+    "command prompt": "cmd",
+    "terminal": "powershell",
+    "powershell": "powershell",
+    "camera": "microsoft.windows.camera:",
+    "calculator": "calc",
+    "notepad": "notepad",
+    "paint": "mspaint",
+    "snipping tool": "snippingtool",
+    "registry": "regedit",
+    "regedit": "regedit",
+    "device manager": "devmgmt.msc",
+    "disk management": "diskmgmt.msc",
+    "services": "services.msc",
+    "event viewer": "eventvwr",
+}
+
+_WEB_DOMAINS = {
+    "youtube": "https://youtube.com",
+    "google": "https://google.com",
+    "github": "https://github.com",
+    "gmail": "https://mail.google.com",
+    "chatgpt": "https://chatgpt.com",
+    "reddit": "https://reddit.com",
+    "twitter": "https://twitter.com",
+    "x": "https://x.com",
+    "linkedin": "https://linkedin.com",
+    "netflix": "https://netflix.com",
+    "amazon": "https://amazon.com",
+    "maps": "https://maps.google.com",
+    "google maps": "https://maps.google.com",
+    "wikipedia": "https://wikipedia.org",
+}
+
+def do_open(app_name: str) -> bool:
+    app_name = app_name.strip().lower().strip("?!.,;:\"'").strip()
+    # Strip any leading action verbs in case caller passed "open slack", "launch slack", etc.
+    app_name = re.sub(r"^(?:open\s+up|bring\s+up|fire\s+up|pull\s+up|open|launch|start|run|go\s+to)\s+", "", app_name).strip()
+    if not app_name:
+        print("[melody] open what?")
+        return False
+    # remove filler words
+    for filler in ["application", "app", "program", "please", "for me"]:
+        app_name = app_name.replace(filler, "").strip()
+    # strip conversational suffixes like "which is already opened"
+    app_name = re.sub(r"\b(?:which\s+is\s+|that\s+is\s+|already\s+)?opened?\b", "", app_name).strip()
+    app_name = re.sub(r"^the\s+", "", app_name).strip()
+    if not app_name:
+        print("[melody] open what?")
+        return False
+    print(f"[melody] opening: {app_name!r}")
+
+    # 1. Check Windows system tools & settings
+    if app_name in _SYSTEM_SHORTCUTS:
+        speaker.say(f"Opening {app_name}")
+        cmd = _SYSTEM_SHORTCUTS[app_name]
+        if cmd.endswith(":") or cmd.startswith("shell:"):
+            os.startfile(cmd)
+        else:
+            subprocess.Popen(f'start "" "{cmd}"', shell=True)
+        return True
+
+    # 2. Check known web destinations or URLs
+    if app_name in _WEB_DOMAINS:
+        speaker.say(f"Opening {app_name}")
+        webbrowser.open(_WEB_DOMAINS[app_name])
+        return True
+    if app_name.startswith(("http://", "https://")) or any(ext in app_name for ext in (".com", ".org", ".net", ".io", ".ai", ".co")):
+        url = app_name if app_name.startswith(("http://", "https://")) else f"https://{app_name}"
+        speaker.say(f"Opening {app_name}")
+        webbrowser.open(url)
+        return True
+
+    # 3. Check local file or folder on Desktop, Documents, or Downloads
+    for base_dir in [os.path.expanduser("~\\Desktop"), os.path.expanduser("~\\Documents"), os.path.expanduser("~\\Downloads")]:
+        candidate = os.path.join(base_dir, app_name)
+        if os.path.exists(candidate):
+            speaker.say(f"Opening {app_name}")
+            os.startfile(candidate)
+            return True
+        # check with common extensions
+        for ext in (".txt", ".pdf", ".docx", ".xlsx", ".png", ".jpg", ".py", ".md"):
+            if os.path.exists(candidate + ext):
+                speaker.say(f"Opening {app_name}")
+                os.startfile(candidate + ext)
+                return True
+
+    # 4. Check if an existing window is ALREADY OPEN!
+    resolved_name = resolve_app_name(app_name) or resolve_app_name(app_name, fuzzy=True)
+    check_target = resolved_name or app_name
+    if activate_app_window(check_target) or (resolved_name and activate_app_window(app_name)):
+        speaker.say(f"Switching to {check_target}")
+        print(f"[melody] brought existing window {check_target!r} to front")
+        return True
+
+    # Special developer shortcuts for code editors
+    if app_name in ("code", "vs code", "vscode", "visual studio code"):
+        vscode_exe = os.path.expanduser(r"~\AppData\Local\Programs\Microsoft VS Code\Code.exe")
+        if os.path.exists(vscode_exe):
+            speaker.say("Opening Visual Studio Code")
+            subprocess.Popen(f'start "" "{vscode_exe}"', shell=True)
+            return True
+        else:
+            speaker.say("Opening Visual Studio Code")
+            subprocess.Popen('start "" "code"', shell=True)
+            return True
+
+    # 5. Check application index (APP_MAP)
+    target = APP_MAP.get(resolved_name) if resolved_name else None
+    if target:
+        try:
+            speaker.say(f"Opening {app_name}")
+            if target.endswith(":") or target.startswith("shell:"):
+                os.startfile(target)
+            elif os.path.isfile(target) or target.lower().endswith((".exe", ".cmd", ".bat")):
+                subprocess.Popen(f'start "" "{target}"', shell=True)
+            else:
+                subprocess.Popen(f'start "" "{target}"', shell=True)
+            return True
+        except Exception as e:
+            print(f"[melody] direct launch failed ({e}), trying Start menu...")
+
+    return False
+
+
+def activate_app_window(target_keyword: str) -> bool:
+    """Find a window matching target_keyword (e.g. 'chrome', 'slack', 'edge')
+    and bring it to foreground safely. Returns True if activated, False otherwise."""
+    target_keyword = target_keyword.strip().lower()
+    if not target_keyword:
+        return False
+    try:
+        import pygetwindow as gw
+        import win32gui, win32con
+        for w in gw.getAllWindows():
+            title = (w.title or "").strip().lower()
+            if not title:
+                continue
+            if target_keyword in title:
+                # Avoid accidentally matching Melody console or developer terminal unless explicitly targeted
+                if target_keyword not in ("cmd", "terminal", "powershell", "code") and any(
+                    x in title for x in ("cmd.exe", "powershell", "windows terminal", "antigravity", "visual studio code")
+                ):
+                    continue
+                try:
+                    if w.isMinimized:
+                        w.restore()
+                    pyautogui.press("alt")  # Gain Windows foreground rights
+                    win32gui.ShowWindow(w._hWnd, win32con.SW_RESTORE)
+                    win32gui.SetForegroundWindow(w._hWnd)
+                    if ACTION_SETTLE_DELAY:
+                        time.sleep(ACTION_SETTLE_DELAY)
+                    return True
+                except Exception:
+                    try:
+                        pyautogui.press("alt")
+                        win32gui.ShowWindow(w._hWnd, win32con.SW_RESTORE)
+                        win32gui.SetForegroundWindow(w._hWnd)
+                        if ACTION_SETTLE_DELAY:
+                            time.sleep(ACTION_SETTLE_DELAY)
+                        return True
+                    except Exception:
+                        pass
+    except Exception as e:
+        print(f"[melody] window search note: {e}")
+    return False
+
+def focus_app(name: str):
+    """Bring target application window to foreground safely."""
+    name = name.strip().lower()
+    if activate_app_window(name):
+        return True
+    target = APP_MAP.get(name, name)
+    try:
+        if target.endswith(":") or target.startswith("shell:"):
+            os.startfile(target)
+        else:
+            subprocess.Popen(f'start "" "{target}"', shell=True)
+        time.sleep(0.6)
+        return activate_app_window(name)
+    except Exception:
+        return False
+
+
+def get_active_window_title() -> str:
+    """Return the title of the current foreground/active window, or ''."""
+    try:
+        import win32gui
+        hwnd = win32gui.GetForegroundWindow()
+        if hwnd:
+            title = (win32gui.GetWindowText(hwnd) or "").strip()
+            if title and not any(p in title.lower() for p in ("cmd.exe", "start_phone", "start_gui", "melody.bat", "run_melody")):
+                return title
+    except Exception:
+        pass
+    try:
+        import pygetwindow as gw
+        w = gw.getActiveWindow()
+        if w and w.title:
+            return w.title.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def do_excel(action: dict) -> bool:
+    """Execute Excel spreadsheet automation commands using Windows COM."""
+    op = str(action.get("op", "set_table")).lower().strip()
+    try:
+        import win32com.client
+    except ImportError:
+        print("[melody] win32com not installed; cannot automate Excel via COM.")
+        speaker.say("Excel automation requires pywin32 library.")
+        return False
+
+    excel = None
+    try:
+        # Try connecting to already running Excel instance
+        excel = win32com.client.GetActiveObject("Excel.Application")
+    except Exception:
+        try:
+            excel = win32com.client.Dispatch("Excel.Application")
+        except Exception as e:
+            print(f"[melody] failed to launch Excel: {e}")
+            speaker.say("Could not connect to Microsoft Excel.")
+            return False
+
+    try:
+        excel.Visible = True
+        if excel.Workbooks.Count == 0:
+            excel.Workbooks.Add()
+        wb = excel.ActiveWorkbook
+        ws = excel.ActiveSheet
+
+        if op in ("new", "new_sheet", "add_sheet"):
+            ws = wb.Sheets.Add()
+
+        # 1. Set 2D Table of rows: [["Header1", "Header2"], ["Rent", 1200]]
+        table = action.get("table") or action.get("data")
+        if table and isinstance(table, list):
+            start_cell = str(action.get("start_cell", "A1")).strip().upper() or "A1"
+            start_col_letter = re.match(r"^[A-Z]+", start_cell)
+            start_row_num = re.search(r"\d+$", start_cell)
+            col_idx = 1
+            if start_col_letter:
+                col_str = start_col_letter.group(0)
+                col_idx = 0
+                for char in col_str:
+                    col_idx = col_idx * 26 + (ord(char) - ord('A') + 1)
+            row_idx = int(start_row_num.group(0)) if start_row_num else 1
+
+            for r_offset, row in enumerate(table):
+                if not isinstance(row, (list, tuple)):
+                    row = [row]
+                for c_offset, val in enumerate(row):
+                    cell = ws.Cells(row_idx + r_offset, col_idx + c_offset)
+                    val_str = str(val).strip() if val is not None else ""
+                    if val_str.startswith("="):
+                        cell.Formula = val_str
+                    else:
+                        try:
+                            if "." in val_str:
+                                cell.Value = float(val_str)
+                            else:
+                                cell.Value = int(val_str)
+                        except (ValueError, TypeError):
+                            cell.Value = val
+
+            # Bold the header row if table has multiple rows
+            if len(table) > 1:
+                try:
+                    header_range = ws.Range(
+                        ws.Cells(row_idx, col_idx),
+                        ws.Cells(row_idx, col_idx + len(table[0]) - 1)
+                    )
+                    header_range.Font.Bold = True
+                except Exception:
+                    pass
+
+            ws.Columns.AutoFit()
+            print(f"[melody] wrote {len(table)} rows into Excel starting at {start_cell}")
+
+        # 2. Set individual cells: {"A1": "Revenue", "B1": 5000}
+        cells = action.get("cells")
+        if cells and isinstance(cells, dict):
+            for cell_ref, val in cells.items():
+                cell_ref = str(cell_ref).strip().upper()
+                val_str = str(val).strip() if val is not None else ""
+                cell = ws.Range(cell_ref)
+                if val_str.startswith("="):
+                    cell.Formula = val_str
+                else:
+                    try:
+                        if "." in val_str:
+                            cell.Value = float(val_str)
+                        else:
+                            cell.Value = int(val_str)
+                    except (ValueError, TypeError):
+                        cell.Value = val
+            ws.Columns.AutoFit()
+            print(f"[melody] updated {len(cells)} cells in Excel: {list(cells.keys())}")
+
+        # 3. Single Formula: target_cell / cell, formula
+        formula = action.get("formula")
+        target_cell = action.get("target_cell") or action.get("cell")
+        if formula and target_cell:
+            target_cell = str(target_cell).strip().upper()
+            formula_str = str(formula).strip()
+            if not formula_str.startswith("="):
+                formula_str = "=" + formula_str
+            ws.Range(target_cell).Formula = formula_str
+            print(f"[melody] set formula {formula_str!r} in Excel cell {target_cell}")
+
+        # 4. Save
+        if op == "save" or action.get("save") or action.get("path"):
+            path = str(action.get("path", "")).strip()
+            if not path:
+                path = "MelodySpreadsheet.xlsx"
+            if not os.path.isabs(path):
+                desktop = os.path.expanduser("~\\Desktop")
+                path = os.path.join(desktop, path)
+            wb.SaveAs(os.path.abspath(path))
+            print(f"[melody] saved Excel workbook to {path}")
+
+        activate_app_window("excel")
+        return True
+    except Exception as err:
+        print(f"[melody] Excel COM error: {err}")
+        return False
+
+
+def do_python_exec(code: str) -> bool:
+    """Execute dynamic Python code for arbitrary computation, file editing, or automation."""
+    code = code.strip()
+    if not code:
+        return False
+    m = re.search(r"```(?:python)?\s*(.*?)\s*```", code, re.S)
+    if m:
+        code = m.group(1)
+    print(f"[melody] executing dynamic python code:\n{code}")
+    try:
+        locs = {}
+        exec(code, globals(), locs)
+        return True
+    except Exception as e:
+        print(f"[melody] python_exec error: {e}")
+        return False
+
+def do_slack_chat(person_name: str):
+    """Jump directly to a conversation/DM in Slack."""
+    person = person_name.strip().rstrip("?!.,;").strip()
+    if not person:
+        print("[melody] specify who to chat with on Slack.")
+        return
+    print(f"[melody] opening Slack chat with: {person}")
+    speaker.say(f"Opening chat with {person} in Slack")
+    # Bring Slack to foreground
+    if not activate_app_window("slack"):
+        target = APP_MAP.get("slack", "slack:")
+        try:
+            if target.endswith(":") or target.startswith("shell:"):
+                os.startfile(target)
+            else:
+                subprocess.Popen(f'start "" "{target}"', shell=True)
+        except Exception:
+            subprocess.Popen("start slack:", shell=True)
+        time.sleep(1.2)
+        activate_app_window("slack")
+    time.sleep(0.4)
+    # Open Slack quick switcher
+    pyautogui.hotkey("ctrl", "k")
+    time.sleep(0.35)
+    pyautogui.typewrite(person, interval=0.03)
+    time.sleep(0.4)
+    pyautogui.press("enter")
+
+def do_close_window():
+    fg_title = ""
+    try:
+        import pygetwindow as gw
+        active = gw.getActiveWindow()
+        if active and active.title:
+            fg_title = active.title.lower()
+    except Exception:
+        pass
+    # Safety guard: never close Melody's own launcher window on generic 'close this'
+    if any(pk in fg_title for pk in ("melody.bat", "run_melody", "start_phone", "start.bat", "start_voice")):
+        print("[melody] 'close this' ignored on Melody console. Say 'stop' to exit.")
+        speaker.say("Say stop to exit Melody.")
+        return
+    print(f"[melody] closing window: {fg_title or 'active window'} (alt+f4)")
+    speaker.say("Closing window")
+    pyautogui.hotkey("alt", "f4")
+
+def do_minimize():
+    print("[melody] minimizing (win+down)")
+    speaker.say("Minimizing")
+    pyautogui.hotkey("win", "down")
+
+def do_maximize():
+    print("[melody] maximizing (win+up)")
+    speaker.say("Maximizing")
+    pyautogui.hotkey("win", "up")
+
+
+def do_switch():
+    print("[melody] switching window (alt+tab)")
+    speaker.say("Switching window")
+    pyautogui.hotkey("alt", "tab")
+
+def do_scroll(direction: str, amount: int = 500):
+    direction = direction.lower()
+    clicks = -3 if "down" in direction else 3
+    print(f"[melody] scrolling {direction}")
+    pyautogui.scroll(clicks * (amount // 200))
+
+def do_screenshot():
+    path = os.path.join(os.path.dirname(__file__), "screenshot.png")
+    pyautogui.screenshot(path)
+    print(f"[melody] screenshot saved to {path}")
+
+# ---------- system / whole computer ----------
+
+def do_power(action: str):
+    action = action.lower()
+    if action == "shutdown":
+        print("[melody] shutting down in 10s - say 'abort shutdown' to cancel")
+        subprocess.Popen("shutdown /s /t 10", shell=True)
+    elif action == "restart":
+        print("[melody] restarting in 10s - say 'abort shutdown' to cancel")
+        subprocess.Popen("shutdown /r /t 10", shell=True)
+    elif action == "abort":
+        print("[melody] aborting shutdown/restart")
+        subprocess.Popen("shutdown /a", shell=True)
+    elif action == "sleep":
+        print("[melody] sleeping")
+        subprocess.Popen("rundll32.exe powrprof.dll,SetSuspendState 0,1,0", shell=True)
+    elif action == "signout":
+        print("[melody] signing out")
+        subprocess.Popen("shutdown /l", shell=True)
+    elif action == "lock":
+        print("[melody] locking workstation")
+        subprocess.Popen("rundll32.exe user32.dll,LockWorkStation", shell=True)
+
+def do_kill(app_name: str):
+    app_name = app_name.strip().lower().rstrip("?!.,;").strip()
+    exe = None
+    target = APP_MAP.get(app_name)
+    if target:
+        base = os.path.basename(target)
+        if base.lower().endswith(".exe"):
+            exe = base
+    if not exe:
+        exe = app_name if app_name.endswith(".exe") else app_name + ".exe"
+    print(f"[melody] closing {exe}")
+    speaker.say(f"Closing {app_name}")
+    activate_app_window(app_name)
+    time.sleep(0.1)
+    subprocess.Popen(f'taskkill /IM "{exe}" /F', shell=True)
+
+def do_shell(command: str, speak_output: bool = True) -> str:
+    """Execute arbitrary computer / terminal / PowerShell commands with unrestricted access."""
+    command = command.strip()
+    if not command:
+        return ""
+    print(f"[melody] executing system command: {command}")
+    try:
+        p = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            encoding="utf-8",
+            errors="replace"
+        )
+        out = (p.stdout or "").strip()
+        err = (p.stderr or "").strip()
+        result = out if out else err
+        print(f"[melody] command output:\n{result[:500]}")
+        if speak_output and result:
+            first_line = result.splitlines()[0] if result.splitlines() else result
+            summary = first_line[:120].strip()
+            speaker.say(summary)
+        return result
+    except subprocess.TimeoutExpired:
+        print("[melody] command timed out (30s limit)")
+        speaker.say("Command timed out.")
+        return "Timed out"
+    except Exception as e:
+        print(f"[melody] shell error: {e}")
+        return str(e)
+
+def do_file_write(path: str, content: str):
+    """Create or write content directly to a file on the computer."""
+    path = path.strip()
+    if not path:
+        return
+    if path.lower().startswith("desktop/"):
+        path = os.path.join(os.path.expanduser("~"), "Desktop", path[8:])
+    elif path.lower().startswith("documents/"):
+        path = os.path.join(os.path.expanduser("~"), "Documents", path[10:])
+    elif not os.path.isabs(path):
+        path = os.path.join(os.path.expanduser("~"), "Desktop", path)
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+        print(f"[melody] file created: {path} ({len(content)} characters)")
+        speaker.say(f"Saved {os.path.basename(path)}")
+    except Exception as e:
+        print(f"[melody] error writing file {path}: {e}")
+
+def do_file_read(path: str) -> str:
+    """Read content of a local file."""
+    path = path.strip()
+    if not os.path.isabs(path):
+        desk = os.path.join(os.path.expanduser("~"), "Desktop", path)
+        if os.path.exists(desk):
+            path = desk
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read(600)
+            print(f"[melody] read {path}:\n{content}")
+            speaker.say(content[:120])
+            return content
+        except Exception as e:
+            print(f"[melody] read error: {e}")
+            return ""
+    else:
+        print(f"[melody] file not found: {path}")
+        speaker.say("File not found.")
+        return ""
+
+def do_clipboard(op: str, text: str = ""):
+    """Clipboard operations: copy, paste, select_all, undo, redo, save, cut."""
+    op = op.strip().lower()
+    if op == "copy":
+        if text:
+            pyperclip.copy(text)
+            print(f"[melody] copied: {text[:60]!r}")
+            speaker.say("Copied")
+        else:
+            pyautogui.hotkey("ctrl", "c")
+            speaker.say("Copied")
+    elif op == "paste":
+        pyautogui.hotkey("ctrl", "v")
+    elif op == "select_all":
+        pyautogui.hotkey("ctrl", "a")
+    elif op == "undo":
+        pyautogui.hotkey("ctrl", "z")
+    elif op == "redo":
+        pyautogui.hotkey("ctrl", "y")
+    elif op == "save":
+        pyautogui.hotkey("ctrl", "s")
+        speaker.say("Saved")
+    elif op == "cut":
+        pyautogui.hotkey("ctrl", "x")
+
+def do_system(op: str, arg: str = ""):
+    """System media, audio, window layout controls."""
+    op = op.strip().lower()
+    if op in ("vol_up", "volume_up"):
+        for _ in range(4):
+            pyautogui.press("volumeup")
+    elif op in ("vol_down", "volume_down"):
+        for _ in range(4):
+            pyautogui.press("volumedown")
+    elif op in ("mute", "volumemute"):
+        pyautogui.press("volumemute")
+    elif op in ("play", "pause", "play_pause"):
+        pyautogui.press("playpause")
+    elif op in ("next", "next_track"):
+        pyautogui.press("nexttrack")
+    elif op in ("prev", "prev_track"):
+        pyautogui.press("prevtrack")
+    elif op == "screenshot":
+        do_screenshot()
+    elif op == "snap_left":
+        pyautogui.hotkey("win", "left")
+    elif op == "snap_right":
+        pyautogui.hotkey("win", "right")
+    elif op in ("show_desktop", "desktop"):
+        pyautogui.hotkey("win", "d")
+    elif op == "lock":
+        do_power("lock")
+
+_PENDING_QUESTION = None
+_PENDING_CONTEXT = None
+_PENDING_TIME = 0.0
+PENDING_TIMEOUT_SECONDS = 20.0
+
+def ask_user(question: str, context: str = None):
+    """Melody asks the user a question and remembers the conversation context."""
+    global _PENDING_QUESTION, _PENDING_CONTEXT, _PENDING_TIME
+    _PENDING_QUESTION = question
+    _PENDING_CONTEXT = context
+    _PENDING_TIME = time.time()
+    print(f"[melody] question: {question}")
+    speaker.say(question)
+
+def get_pending_question():
+    global _PENDING_QUESTION
+    return _PENDING_QUESTION or ""
+
+def do_wait(seconds: float):
+    """Pause execution between UI transitions."""
+    sec = max(0.05, min(float(seconds), 10.0))
+    time.sleep(sec)
+
+def do_wait_window(title_keyword: str, timeout: float = 2.5) -> bool:
+    """Wait until an application window matching title_keyword appears and is in foreground."""
+    title_keyword = title_keyword.strip().lower()
+    if not title_keyword:
+        return True
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        if activate_app_window(title_keyword):
+            return True
+        time.sleep(0.04)
+    return False
+
+def do_say(text: str):
+    """Speak audible feedback to the user upon completing a multi-step task."""
+    text = str(text).strip()
+    if text:
+        print(f"[melody] {text}")
+        speaker.say(text)
+
+def is_compound_goal(text: str) -> bool:
+    """Detect if a user utterance contains multiple steps/actions chained together."""
+    t = text.lower()
+    if any(c in t for c in (" and then ", ", then ", " then ", " after that ", " followed by ", " and also ")):
+        return True
+    if " and " in t:
+        parts = t.split(" and ", 1)
+        second = parts[1].strip()
+        second_words = second.split()
+        if second_words and second_words[0] in _KNOWN_VERBS:
+            return True
+        if re.search(r"\b(?:play|search|write|type|save|close|go\s+to|snap|take)\b", second):
+            return True
+    return False
+
+
+def _configured_macros():
+    macros = {}
+    for phrase, actions in (CONFIG.get("macros", {}) or {}).items():
+        key = " ".join(str(phrase).strip().lower().split())
+        if key and isinstance(actions, list):
+            macros[key] = actions
+    return macros
+
+
+MACROS = _configured_macros()
+
+
+def try_macro(text: str) -> bool:
+    actions = MACROS.get(" ".join(text.strip().lower().split()))
+    if not actions:
+        return False
+    print(f"[melody] running instant macro: {text}")
+    return run_brain_actions(actions)
+
+
+def _get_chrome_profiles():
+    profiles = CONFIG.get("chrome_profiles", [])
+    if isinstance(profiles, list) and profiles:
+        return profiles
+    return [
+        {"name": "Aman", "dir": "Profile 2", "press_count": 0, "aliases": ["first", "1", "one", "aman"]},
+        {"name": "AMAN", "dir": "Profile 4", "press_count": 1, "aliases": ["second", "2", "mishra", "aman mishra"]},
+        {"name": "Gemini", "dir": "Profile 3", "press_count": 2, "aliases": ["third", "3", "gemini", "carlos"]},
+        {"name": "Northon's IP Media", "dir": "Profile 1", "press_count": 3, "aliases": ["fourth", "4", "northon", "media"]},
+    ]
+
+
+def do_chrome_profile(choice: str = "first"):
+    """Select and open a Google Chrome profile based on config.json."""
+    global _PENDING_QUESTION, _PENDING_CONTEXT
+    _PENDING_QUESTION = None
+    _PENDING_CONTEXT = None
+    choice = str(choice).strip().lower()
+
+    profiles = _get_chrome_profiles()
+    selected = profiles[0]
+    for p in profiles:
+        aliases = [str(a).lower() for a in p.get("aliases", [])]
+        name = str(p.get("name", "")).lower()
+        if choice == name or choice in aliases or any(a in choice for a in aliases):
+            selected = p
+            break
+
+    profile_dir = selected.get("dir", "Profile 2")
+    name = selected.get("name", "Aman")
+    press_count = int(selected.get("press_count", 0))
+
+    print(f"[melody] selecting Chrome profile: {name} ({profile_dir})")
+    speaker.say(f"Opening {name} profile in Chrome")
+
+    # 1. Bring Chrome or Profile Picker to front
+    if not activate_app_window("chrome"):
+        activate_app_window("who's using chrome")
+    time.sleep(0.35)
+
+    # 2. In Chrome profile picker, keyboard navigation
+    if press_count > 0:
+        pyautogui.press("right", presses=press_count, interval=0.12)
+        time.sleep(0.12)
+    pyautogui.press("enter")
+
+    # 3. Direct launch with profile directory to guarantee it opens
+    try:
+        subprocess.Popen(f'start chrome.exe --profile-directory="{profile_dir}"', shell=True)
+    except Exception:
+        pass
+
+
+
+_FOLDERS = {
+    "downloads": "shell:Downloads", "documents": "shell:Personal",
+    "desktop": "shell:Desktop", "pictures": "shell:My Pictures",
+    "music": "shell:My Music", "videos": "shell:My Video",
+    "home": "shell:Profile", "recycle bin": "shell:RecycleBinFolder",
+}
+
+def do_open_folder(name: str):
+    key = name.strip().lower()
+    target = _FOLDERS.get(key)
+    if target:
+        print(f"[melody] opening {key} folder")
+        speaker.say(f"Opening {key} folder")
+        os.startfile(target)
+    else:
+        do_open(name)
+
+# ---------- mouse / cursor ----------
+
+NUMBER_WORDS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+    "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
+    "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000,
+}
+
+def parse_amount(text: str, default: int = 100) -> int:
+    """Extract pixel amount from speech: digits ('200') or words ('two hundred')."""
+    m = re.search(r"\d+", text)
+    if m:
+        try:
+            return max(1, min(int(m.group(0)), 2000))
+        except ValueError:
+            pass
+    total, current = 0, 0
+    found = False
+    for w in re.findall(r"[a-z]+", text.lower()):
+        if w in ("a", "an") and found:
+            continue
+        if w in NUMBER_WORDS:
+            found = True
+            v = NUMBER_WORDS[w]
+            if v in (100, 1000):
+                current = max(current, 1) * v
+                total += current
+                current = 0
+            else:
+                current += v
+    total += current
+    if found and total > 0:
+        return max(1, min(total, 2000))
+    return default
+
+def do_move_cursor(direction: str, amount_text: str = ""):
+    direction = direction.lower()
+    pixels = parse_amount(amount_text or direction, default=100)
+    dx, dy = 0, 0
+    if "up" in direction or "north" in direction:
+        dy = -pixels
+    elif "down" in direction or "south" in direction:
+        dy = pixels
+    elif "left" in direction or "west" in direction:
+        dx = -pixels
+    elif "right" in direction or "east" in direction:
+        dx = pixels
+    else:
+        print(f"[melody] move where? try 'move mouse up 100'. Got: {direction!r}")
+        return
+    print(f"[melody] moving cursor {direction} {pixels}px")
+    try:
+        pyautogui.moveRel(dx, dy, duration=0.2)
+    except Exception as e:
+        print(f"[melody] move failed: {e}")
+
+def do_move_to(target: str):
+    t = target.strip().lower()
+    # absolute coords: "500 300" / "x 500 y 300"
+    nums = [int(n) for n in re.findall(r"\d+", t)]
+    w, h = pyautogui.size()
+    presets = {
+        "center": (w // 2, h // 2), "middle": (w // 2, h // 2),
+        "top left": (10, 10), "top-left": (10, 10),
+        "top right": (w - 10, 10), "top-right": (w - 10, 10),
+        "bottom left": (10, h - 10), "bottom-left": (10, h - 10),
+        "bottom right": (w - 10, h - 10), "bottom-right": (w - 10, h - 10),
+        "top": (w // 2, 10), "bottom": (w // 2, h - 10),
+        "left": (10, h // 2), "right": (w - 10, h // 2),
+    }
+    if t in presets:
+        x, y = presets[t]
+        print(f"[melody] moving cursor to {t} ({x},{y})")
+        pyautogui.moveTo(x, y, duration=0.2)
+        return
+    if len(nums) >= 2:
+        x, y = max(0, nums[0]), max(0, nums[1])
+        print(f"[melody] moving cursor to ({x},{y})")
+        pyautogui.moveTo(x, y, duration=0.2)
+        return
+    print(f"[melody] move where? try 'move to center' or 'move to 500 300'. Got: {target!r}")
+
+def do_click(button: str = "left", double: bool = False):
+    button = button.lower().strip()
+    if button not in ("left", "right", "middle"):
+        button = "left"
+    action = ("double " if double else "") + button + " click"
+    print(f"[melody] {action}")
+    try:
+        if double:
+            pyautogui.doubleClick(button=button)
+        else:
+            pyautogui.click(button=button)
+    except Exception as e:
+        print(f"[melody] click failed: {e}")
+
+def do_mouse_position():
+    x, y = pyautogui.position()
+    w, h = pyautogui.size()
+    print(f"[melody] cursor at ({x},{y}) on {w}x{h} screen")
+
+# ---------- browser ----------
+
+def ensure_url(raw: str) -> str:
+    raw = raw.strip().lower().replace(" ", "")
+    if not raw:
+        return ""
+    if raw.startswith(("http://", "https://")):
+        return raw
+    # common speech: "youtube dot com", "google com"
+    raw = raw.replace("dot", ".")
+    if "." in raw:
+        return "https://" + raw
+    return "https://" + raw + ".com"
+
+def do_browser_new_tab():
+    print("[melody] browser: new tab (ctrl+t)")
+    pyautogui.hotkey("ctrl", "t")
+
+def do_browser_close_tab(browser: str = "chrome"):
+    b_name = (browser or "chrome").lower()
+    activated = activate_app_window(b_name)
+    if not activated:
+        # Check if any standard browser window is open
+        for candidate in ("chrome", "edge", "firefox", "brave", "opera"):
+            if activate_app_window(candidate):
+                activated = True
+                b_name = candidate
+                break
+
+    # Safety check: inspect current foreground window title
+    fg_title = ""
+    try:
+        import pygetwindow as gw
+        active = gw.getActiveWindow()
+        if active and active.title:
+            fg_title = active.title.lower()
+    except Exception:
+        pass
+
+    # Never close terminal/developer console by mistake
+    protected = ("windows terminal", "cmd.exe", "powershell", "antigravity", "cursor", "visual studio code", "melody.bat", "start_phone")
+    if any(pk in fg_title for pk in protected) and not activated:
+        print(f"[melody] protection guard: '{fg_title}' is focused. Preserving terminal (browser not found).")
+        speaker.say("Browser is not open.")
+        return
+
+    print(f"[melody] browser: close tab (ctrl+w) on {fg_title or b_name}")
+    speaker.say("Closing tab")
+    pyautogui.hotkey("ctrl", "w")
+
+
+def do_browser_reopen_tab():
+    print("[melody] browser: reopen tab (ctrl+shift+t)")
+    pyautogui.hotkey("ctrl", "shift", "t")
+
+def do_browser_next_tab():
+    print("[melody] browser: next tab (ctrl+tab)")
+    pyautogui.hotkey("ctrl", "tab")
+
+def do_browser_prev_tab():
+    print("[melody] browser: previous tab (ctrl+shift+tab)")
+    pyautogui.hotkey("ctrl", "shift", "tab")
+
+def do_browser_refresh(hard: bool = False):
+    if hard:
+        print("[melody] browser: hard refresh (ctrl+f5)")
+        pyautogui.hotkey("ctrl", "f5")
+    else:
+        print("[melody] browser: refresh (f5)")
+        pyautogui.press("f5")
+
+def do_browser_back():
+    print("[melody] browser: back (alt+left)")
+    pyautogui.hotkey("alt", "left")
+
+def do_browser_forward():
+    print("[melody] browser: forward (alt+right)")
+    pyautogui.hotkey("alt", "right")
+
+def do_browser_address():
+    print("[melody] browser: address bar (ctrl+l)")
+    pyautogui.hotkey("ctrl", "l")
+
+def do_browser_go(url_text: str):
+    url = ensure_url(url_text)
+    if not url:
+        print("[melody] go where? try 'go to youtube.com'.")
+        return
+    print(f"[melody] browser: going to {url}")
+    # If no browser window is open/active, use webbrowser to open it reliably
+    if not (activate_app_window("chrome") or activate_app_window("edge") or activate_app_window("firefox") or activate_app_window("browser")):
+        webbrowser.open(url)
+        return
+    do_browser_address()
+    pyautogui.typewrite(url, interval=0.01)
+    pyautogui.press("enter")
+
+def do_browser_search(query: str):
+    query = query.strip()
+    if not query:
+        print("[melody] search what?")
+        return
+    print(f"[melody] browser: searching for {query!r}")
+    if not (activate_app_window("chrome") or activate_app_window("edge") or activate_app_window("firefox") or activate_app_window("browser")):
+        encoded = urllib.parse.quote_plus(query)
+        webbrowser.open(f"https://www.google.com/search?q={encoded}")
+        return
+    do_browser_address()
+    pyautogui.typewrite(query, interval=0.01)
+    pyautogui.press("enter")
+
+def do_browser_zoom(direction: str):
+    if "in" in direction:
+        print("[melody] browser: zoom in (ctrl+plus)")
+        pyautogui.hotkey("ctrl", "plus")
+    elif "out" in direction:
+        print("[melody] browser: zoom out (ctrl+minus)")
+        pyautogui.hotkey("ctrl", "-")
+    else:
+        print("[melody] browser: zoom reset (ctrl+0)")
+        pyautogui.hotkey("ctrl", "0")
+
+# ---------- LLM brain (Vercel AI Gateway) ----------
+
+def run_brain_actions(actions):
+    """Execute action dicts from brain.understand(). Returns True if anything ran."""
+    ran = False
+    for a in actions or []:
+        if not isinstance(a, dict):
+            continue
+        do = str(a.get("do", "")).lower()
+        try:
+            if do == "open":
+                do_open(str(a.get("app", "")))
+            elif do == "type":
+                do_type(str(a.get("text", "")))
+            elif do == "press":
+                do_press(str(a.get("keys", "")))
+            elif do == "shell":
+                do_shell(str(a.get("cmd", a.get("command", ""))), bool(a.get("speak", True)))
+            elif do == "file_write":
+                do_file_write(str(a.get("path", "")), str(a.get("content", "")))
+            elif do == "file_read":
+                do_file_read(str(a.get("path", "")))
+            elif do == "clipboard":
+                do_clipboard(str(a.get("op", "copy")), str(a.get("text", "")))
+            elif do == "system":
+                do_system(str(a.get("op", "")), str(a.get("arg", "")))
+            elif do == "click":
+                do_click(str(a.get("button", "left")), bool(a.get("double", False)))
+            elif do == "move":
+                do_move_cursor(str(a.get("direction", "")),
+                               str(a.get("pixels", 100)))
+            elif do == "moveto":
+                do_move_to(str(a.get("where", "center")))
+            elif do == "scroll":
+                do_scroll(str(a.get("direction", "down")))
+            elif do == "browser":
+                _run_brain_browser(a)
+            elif do == "window":
+                _run_brain_window(a)
+            elif do == "power":
+                op = str(a.get("op", "")).lower()
+                if op in ("shutdown", "restart", "abort", "sleep", "signout", "lock"):
+                    do_power(op)
+                else:
+                    continue
+            elif do == "kill":
+                do_kill(str(a.get("app", "")))
+            elif do == "slack_chat":
+                do_slack_chat(str(a.get("person", "")))
+            elif do == "folder":
+                do_open_folder(str(a.get("name", "")))
+            elif do == "chrome_profile":
+                do_chrome_profile(str(a.get("profile", "first")))
+            elif do == "excel":
+                do_excel(a)
+            elif do == "python_exec":
+                do_python_exec(str(a.get("code", "")))
+            elif do == "wait":
+                do_wait(float(a.get("seconds", 0.5)))
+            elif do == "wait_window":
+                title = str(a.get("title", ""))
+                if not do_wait_window(title, float(a.get("timeout", 2.5))):
+                    print(f"[melody] expected window did not appear: {title!r}; stopping this plan.")
+                    return ran
+            elif do in ("say", "speak", "feedback"):
+                do_say(str(a.get("text", "")))
+            elif do == "ask":
+                ask_user(str(a.get("question", "")), str(a.get("context", "")))
+            elif do == "answer":
+                ans_text = str(a.get("text", "")).strip()
+                print(f"[melody] {ans_text}")
+                speaker.say(ans_text)
+            else:
+                continue
+            ran = True
+        except Exception as e:
+            print(f"[melody] action failed ({a}): {e}")
+    return ran
+
+
+def _run_brain_browser(a):
+    op = str(a.get("op", "")).lower()
+    arg = str(a.get("arg", ""))
+    if op == "new_tab":
+        do_browser_new_tab()
+    elif op == "close_tab":
+        do_browser_close_tab("chrome")
+    elif op == "reopen_tab":
+        do_browser_reopen_tab()
+    elif op == "next_tab":
+        do_browser_next_tab()
+    elif op == "prev_tab":
+        do_browser_prev_tab()
+    elif op == "refresh":
+        do_browser_refresh()
+    elif op == "back":
+        do_browser_back()
+    elif op == "forward":
+        do_browser_forward()
+    elif op == "address":
+        do_browser_address()
+    elif op == "go":
+        do_browser_go(arg)
+    elif op == "search":
+        do_browser_search(arg)
+    elif op == "find":
+        pyautogui.hotkey("ctrl", "f")
+        pyautogui.typewrite(arg.strip(), interval=0.01)
+    elif op == "zoom_in":
+        do_browser_zoom("in")
+    elif op == "zoom_out":
+        do_browser_zoom("out")
+    else:
+        raise ValueError(f"unknown browser op {op!r}")
+
+
+def _run_brain_window(a):
+    if isinstance(a, str):
+        op = a.lower()
+        app = None
+    else:
+        op = str(a.get("op", "")).lower()
+        app = str(a.get("app", "")).strip()
+    if op == "close":
+        do_close_window()
+    elif op == "minimize":
+        do_minimize()
+    elif op == "maximize":
+        do_maximize()
+    elif op == "switch":
+        if app:
+            focus_app(app)
+        else:
+            do_switch()
+    elif op in ("snap_left", "left"):
+        pyautogui.hotkey("win", "left")
+    elif op in ("snap_right", "right"):
+        pyautogui.hotkey("win", "right")
+    elif op in ("restore", "down"):
+        pyautogui.hotkey("win", "down")
+    else:
+        pass
+
+
+
+_COMPOSITION_TRIGGERS = re.compile(
+    r"\b(?:email\s+saying|draft|compose|write\s+me|letter|essay|code\s+for|a\s+message\s+saying|a\s+note\s+saying)\b",
+    re.IGNORECASE
+)
+
+
+def try_brain(raw):
+    """Ask the LLM brain; execute and return True if it handled the command."""
+    try:
+        import brain
+    except ImportError:
+        return False
+    if not brain.is_configured():
+        return False
+    print("[melody] thinking...")
+    active_win = get_active_window_title()
+    actions = brain.understand(raw.strip(), list(APP_MAP.keys()), active_window=active_win)
+    if not actions:
+        return False
+    if len(actions) == 1 and actions[0].get("do") == "unknown":
+        return False
+    return run_brain_actions(actions)
+
+
+def try_jev_router(text, raw=None):
+    """Jev intent routing. Returns True (handled), False (exit), None (pass on to Gemini).
+    Build phase: destructive score ignored, failure falls through to Gemini."""
+    if not bool((CONFIG.get("jev", {}) or {}).get("enabled", False)):
+        return None
+    try:
+        from jev import is_configured, route
+    except ImportError:
+        return None
+    if not is_configured():
+        return None
+    try:
+        min_conf = float(CONFIG.get("jev", {}).get("min_confidence", 0.6))
+    except Exception:
+        min_conf = 0.6
+    try:
+        res = route(text)
+    except Exception as e:
+        print(f"[router] jev: error ({e}) -> falling through to Gemini")
+        return None
+    if res is None:
+        print("[router] jev: route returned None -> falling through to Gemini")
+        return None
+    intent, conf, _ = res  # Destructive score ignored in build phase
+    print(f"[router] jev: intent={intent} ({conf:.2f})")
+
+    if intent == "stop":
+        print("[router] jev: intent=stop -> exit")
+        print("[melody] stopping. Bye!")
+        return False
+
+    if conf >= min_conf:
+        if intent == "open":
+            handled = _jev_open(text)
+            if handled:
+                print(f"[router] jev: intent=open conf={conf:.2f} -> local open")
+                return True
+            print(f"[router] jev: intent=open conf={conf:.2f} (unresolved app) -> falling through to Gemini")
+            return None
+        if intent == "type":
+            handled = _jev_type(text, raw)
+            if handled:
+                print(f"[router] jev: intent=type conf={conf:.2f} -> local type")
+                return True
+            print(f"[router] jev: intent=type conf={conf:.2f} (composition/unhandled) -> falling through to Gemini")
+            return None
+        if intent == "press":
+            handled = _jev_press(text)
+            if handled:
+                print(f"[router] jev: intent=press conf={conf:.2f} -> local press")
+                return True
+            print(f"[router] jev: intent=press conf={conf:.2f} (unparsed keys) -> falling through to Gemini")
+            return None
+
+    if intent == "answer":
+        print(f"[router] jev: intent=answer conf={conf:.2f} -> falling through to Gemini")
+        return None
+
+    print(f"[router] jev: intent={intent} conf={conf:.2f} (complex/low-conf) -> falling through to Gemini")
+    return None
+
+
+def _jev_open(text):
+    # Strip leading action verbs so 'open' does not falsely match apps starting with 'open' (like 'opencode')!
+    app_query = re.sub(r"^(?:open\s+up|bring\s+up|fire\s+up|pull\s+up|open|launch|start|run|go\s+to)\s+", "", text.strip().strip(" ,.!-_?:;\"'")).strip()
+    if not app_query:
+        return None
+
+    # Priority 1: Exact direct match in APP_MAP or common developer aliases
+    if app_query in ("code", "vs code", "vscode", "visual studio code"):
+        do_open("code")
+        return True
+
+    resolved = resolve_app_name(app_query, fuzzy=True)
+    if resolved:
+        do_open(resolved)
+        return True
+    return None
+
+
+def _jev_type(text, raw=None):
+    source = raw if raw else text
+    if _COMPOSITION_TRIGGERS.search(source):
+        return None  # Let Gemini compose emails, letters, essays, or code!
+    m = re.search(
+        r"\b(?:type|write|dictate|note down|jot down|enter|input)\b\s*(?:this|that|the words?|the following|for me|please)?\s*",
+        source,
+        re.IGNORECASE
+    )
+    if m:
+        body = source[m.end():].strip().lstrip(":-— \"'").rstrip("\"'")
+        if body:
+            do_type(body)
+            return True
+    return None
+
+
+def _jev_press(text):
+    rest = re.sub(r"^(press|hit|push|tap|hold|click on)\b\s*", "", text).strip()
+    rest = re.sub(r"^(the|a|key|button)\b\s*", "", rest).strip()
+    rest = re.sub(r"\b(key|button|please)$", "", rest).strip()
+    if rest:
+        do_press(rest)
+        return True
+    return None
+
+
+def try_fast_local_intent(text: str, raw: str = None):
+    """Handle natural command variants locally before either network router is used."""
+    # A bare, known app name is the fastest possible launch command.
+    resolved = resolve_app_name(text)
+    if resolved:
+        do_open(resolved)
+        return True
+
+    m = re.match(r"^(?:bring up|fire up|open up|pull up|show me)\s+(.+)$", text)
+    if m:
+        do_open(m.group(1))
+        return True
+
+    m = re.match(r"^(?:switch(?: over)? to|go over to)\s+(.+)$", text)
+    if m:
+        app = m.group(1).strip()
+        if not focus_app(app):
+            do_open(app)
+        return True
+
+    m = re.match(r"^(?:look up|search(?: the)? web for|find online)\s+(.+)$", text)
+    if m:
+        do_browser_search(m.group(1))
+        return True
+
+    m = re.match(r"^(?:take me to|head to)\s+(.+)$", text)
+    if m:
+        do_browser_go(m.group(1))
+        return True
+
+    m = re.match(r"^(?:turn|put)\s+(?:the\s+)?volume\s+(up|down)$", text)
+    if m:
+        do_system("vol_up" if m.group(1) == "up" else "vol_down")
+        return True
+
+    # Preserve the user's original casing and punctuation for natural dictation aliases.
+    source = raw or text
+    m = re.match(r"^(?:write this down|note this down|put this down)\s*[:,-]?\s*(.+)$",
+                 source.strip(), re.IGNORECASE)
+    if m:
+        if not _COMPOSITION_TRIGGERS.search(source):
+            do_type(m.group(1).strip())
+            return True
+
+    return None
+
+
+def warm_fast_path():
+    """Warm optional components in a background thread at program startup."""
+    try:
+        from brain import warm_cache
+        warm_cache()
+    except Exception as e:
+        print(f"[melody] plan-cache warmup skipped: {e}")
+    if speaker.is_enabled():
+        try:
+            speaker.start_worker()
+        except Exception as e:
+            print(f"[melody] speech warmup skipped: {e}")
+
+# ---------- command parser ----------
+
+EXIT_WORDS = {"stop listening", "quit", "exit", "goodbye", "shutdown melody"}
+
+def parse_and_run(raw: str) -> bool:
+    """Returns False if agent should exit, True to keep listening."""
+    t0 = time.perf_counter()
+    try:
+        return _parse_and_run_impl(raw, t0=t0)
+    except pyautogui.FailSafeException:
+        print("[melody] action aborted: mouse cursor in corner (failsafe).")
+        return True
+    except Exception as e:
+        print(f"[melody] action error: {e}")
+        return True
+
+
+_CONFIG_WAKE_WORDS = [w.lower() for w in CONFIG.get("wake_words", ["melody"])]
+_WAKE_PATTERN = r"|".join(re.escape(w) for w in _CONFIG_WAKE_WORDS)
+_WAKE_PREFIX_RE = re.compile(
+    r"^(?:hey\s+|hi\s+|hello\s+|ok\s+|okay\s+|dear\s+)?(?:" + _WAKE_PATTERN + r")\b[\s,:;.-]*",
+    re.IGNORECASE
+)
+_CONV_PREFIX_RE = re.compile(
+    r"^(?:please\s+|kindly\s+|can you\s+|could you\s+|would you\s+"
+    r"|will you\s+|do you mind\s+|i want you to\s+|i want to\s+|we want to\s+"
+    r"|now\s+|just\s+|right now\s+|help me\s+|go ahead and\s+|can we\s+)[\s,:;.-]*",
+    re.IGNORECASE
+)
+
+def clean_speech(raw: str) -> str:
+    """Strip wake-words ('melody', 'hey melody'), conversational prefixes ('now', 'can you', 'please'),
+    and non-dictation purpose clauses ('so that we can open a browser')."""
+    text = raw.strip().lower().strip("?!.,;:\"'").strip()
+    while True:
+        s = _WAKE_PREFIX_RE.sub("", text).strip("?!.,;:\"'").strip()
+        s = _CONV_PREFIX_RE.sub("", s).strip("?!.,;:\"'").strip()
+        if s == text:
+            break
+        text = s
+
+    text = fix_stt(text)
+    text = text.strip("?!.,;:\"'").strip()
+
+    # Strip conversational purpose suffixes ("...so that we can open a browser"),
+    # BUT only if not dictating/typing text!
+    if not re.search(r"\b(?:type|write|dictate|enter|input|note down|jot down)\b", text):
+        text = re.sub(r"\s+(?:so that|so|in order to)\s+(?:we can|i can|you can).+$", "", text).strip("?!.,;:\"'").strip()
+    return text
+
+
+_CLI_VERBS = {
+    "ping", "ipconfig", "ifconfig", "git", "python", "python3", "py", "node", "npm", "npx",
+    "dir", "ls", "curl", "wget", "netstat", "pip", "pip3", "docker", "cargo", "cls",
+    "clear", "echo", "cat", "code", "pwsh", "powershell", "cmd", "tasklist", "taskkill",
+    "systeminfo", "whoami", "hostname", "wmic", "reg", "sc", "net", "where", "findstr",
+    "tracert", "nslookup", "arp", "route", "chkdsk", "sfc", "dism", "ssh", "scp",
+    "mkdir", "rmdir", "del", "rm", "cp", "mv", "copy", "xcopy", "robocopy", "type",
+    "start", "attrib", "tree", "shutdown", "winget", "choco", "yarn", "pnpm", "mvn", "gradle",
+}
+
+
+def _is_command_shaped(tail: str) -> bool:
+    t = tail.strip()
+    if not t:
+        return False
+    first_word = t.split()[0].lower().rstrip(".exe")
+    if first_word in _CLI_VERBS:
+        return True
+    # Flags: -v, --help, /?
+    if re.search(r"(?:^|\s)(?:--[a-z0-9_-]+|-[a-z0-9]|/[a-z?])\b", t, re.IGNORECASE):
+        return True
+    # Paths or script extensions
+    if any(sep in t for sep in (r".\\", r"..\\", r"C:\\", r"c:\\", "/", "\\")):
+        return True
+    if re.search(r"\.(?:exe|bat|cmd|ps1|py|sh|js)\b", t, re.IGNORECASE):
+        return True
+    return False
+
+
+def _is_echo_or_loop(text: str) -> bool:
+    recent_spoken = speaker.get_recent_utterances(within_seconds=5.0)
+    for utt in recent_spoken:
+        u_lower = utt.lower().strip()
+        if text == u_lower or (len(text) > 3 and text in u_lower):
+            print(f"[melody] [echo] Ignored voice echo of Melody's speech: {text!r}")
+            return True
+        # Check 'opening XYZ' vs 'open XYZ' or 'XYZ'
+        u_base = re.sub(r"^(?:opening|opened|launching|starting)\s+", "", u_lower).strip()
+        if u_base and (text == u_base or text == f"open {u_base}" or (len(u_base) > 3 and u_base in text)):
+            print(f"[melody] [echo] Ignored voice echo of Melody's speech: {text!r}")
+            return True
+
+    return False
+
+
+def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
+    if t0 is None:
+        t0 = time.perf_counter()
+
+    def _timed_return(result: bool, layer: str, t_layer_start: float = None) -> bool:
+        now = time.perf_counter()
+        layer_ms = (now - (t_layer_start if t_layer_start is not None else t0)) * 1000.0
+        total_ms = (now - t0) * 1000.0
+        print(f"[timing] layer={layer} elapsed={layer_ms:.1f}ms total={total_ms:.1f}ms")
+        return result
+
+    print(f"[you] {raw.strip()}")
+    text = clean_speech(raw)
+    if not text:
+        return _timed_return(True, "regex")
+
+    if _is_echo_or_loop(text):
+        return _timed_return(True, "regex")
+
+    if text in EXIT_WORDS or text.startswith("melody stop") or text == "stop":
+        print("[melody] stopping. Bye!")
+        return _timed_return(False, "regex")
+
+    if text in ("clear context", "clear memory", "forget history", "reset memory", "start fresh", "new session"):
+        try:
+            import brain
+            brain.clear_history()
+        except Exception:
+            pass
+        speaker.say("Memory cleared. What's next?")
+        return _timed_return(True, "regex")
+
+    global _PENDING_CONTEXT, _PENDING_QUESTION, _PENDING_TIME
+
+    # 0) Conversational answer to a previous question asked by Melody
+    if _PENDING_CONTEXT:
+        # Check cancel words
+        if text in ("cancel", "never mind", "nevermind", "forget it", "abort", "dismiss", "stop asking"):
+            _PENDING_CONTEXT = None
+            _PENDING_QUESTION = None
+            _PENDING_TIME = 0.0
+            print("[melody] pending question cancelled.")
+            speaker.say("Cancelled.")
+            return _timed_return(True, "regex")
+        # Check 20-second expiry
+        if time.time() - _PENDING_TIME > PENDING_TIMEOUT_SECONDS:
+            print(f"[melody] pending question expired after {PENDING_TIMEOUT_SECONDS}s.")
+            _PENDING_CONTEXT = None
+            _PENDING_QUESTION = None
+            _PENDING_TIME = 0.0
+
+    if _PENDING_CONTEXT == "chrome_profile":
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        do_chrome_profile(text)
+        return _timed_return(True, "regex")
+    elif _PENDING_CONTEXT == "open_target":
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        target = re.sub(r"^(?:open\s+up|bring\s+up|fire\s+up|pull\s+up|open|launch|start|run|go\s+to)\s+", "", text).strip()
+        do_open(target or text)
+        return _timed_return(True, "regex")
+    elif _PENDING_CONTEXT == "play_target":
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        query = urllib.parse.quote_plus(text)
+        do_browser_go(f"https://www.youtube.com/results?search_query={query}")
+        return _timed_return(True, "regex")
+    elif _PENDING_CONTEXT == "search_target":
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        do_browser_search(text)
+        return _timed_return(True, "regex")
+    elif _PENDING_CONTEXT:
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+
+    # User-defined repeated workflows stay entirely local and execute immediately.
+    if try_macro(text):
+        return _timed_return(True, "macro")
+
+    # Multi-step compound goal -> decompose and execute autonomously via Gemini 2.5 Flash Agent
+    # (e.g. "open spotify, search for the weeknd, and play", "open notepad and write a note")
+    if is_compound_goal(text):
+        t_brain = time.perf_counter()
+        if try_brain(raw):
+            return _timed_return(True, "brain", t_brain)
+
+    # Chrome Profile selection:
+    # Unspecified profile -> Melody asks back
+    if text in (
+        "click chrome profile", "click on chrome profile", "open chrome profile",
+        "select chrome profile", "choose chrome profile", "chrome profile",
+        "select profile", "choose profile", "open profile", "click profile", "profile",
+        "switch profile", "switch chrome profile", "choose profile in chrome",
+        "select profile in chrome", "open profile in chrome"
+    ):
+        ask_user("Which Chrome profile would you like to open: Aman, AMAN, or Gemini?", context="chrome_profile")
+        return _timed_return(True, "regex")
+
+    # Pattern 1: "click on profile of Aman Mishra in Chrome", "open chrome profile the first one", "select profile of Carlos"
+    m = re.match(
+        r"^(?:click\s+(?:on\s+)?|select\s+|open\s+|choose\s+|switch\s+to\s+)(?:the\s+)?(?:chrome\s+)?profile(?:\s+of|\s+for|\s+called|\s+named)?(?:\s+(?:the\s+)?(.+?))(?:\s+(?:in|on|of|for)\s+chrome)?$",
+        text
+    )
+    if m and m.group(1):
+        do_chrome_profile(m.group(1).strip())
+        return _timed_return(True, "regex")
+
+    # Pattern 2: "click the first profile", "open first chrome profile", "choose 2nd profile", "open aman profile", "click the first one"
+    m = re.match(
+        r"^(?:click\s+(?:on\s+)?|select\s+|open\s+|choose\s+|switch\s+to\s+)(?:the\s+)?(first|second|third|fourth|1st|2nd|3rd|4th|\d+|one|two|three|four|aman|gemini|northon|carlos)(?:\s+(?:chrome\s+)?profile|\s+one)?(?:\s+(?:in|on|of|for)\s+chrome)?$",
+        text
+    )
+    if m:
+        do_chrome_profile(m.group(1).strip())
+        return _timed_return(True, "regex")
+
+
+    # type: "type hello world" / "write an email saying..." / "melody now type hi how are you hitanshi"
+    # Extracts the exact body from raw to preserve casing & symbols, never typing command prefixes.
+    # Composition requests (e.g. "write an email saying happy birthday", "draft a letter") skip this local path!
+    m_type = re.search(
+        r"\b(?:type|write|dictate|enter|input)\b\s*(?:this\s+|that\s+|the words?\s+|the following\s+|for me\s+)?",
+        raw,
+        re.IGNORECASE
+    )
+    if m_type and (text.startswith("type ") or text.startswith("write ") or text.startswith("dictate ") or text.startswith("enter ") or text.startswith("input ")):
+        if not _COMPOSITION_TRIGGERS.search(raw):
+            body = raw[m_type.end():].strip().lstrip(":-— \"'").rstrip("\"'")
+            if body:
+                do_type(body)
+                return _timed_return(True, "regex")
+
+    # shell / terminal commands: "run ipconfig", "run command ping 8.8.8.8", "terminal git status"
+    m_explicit_shell = re.match(
+        r"^(?:run\s+(?:command|cmd|terminal|powershell|shell)|terminal|powershell|shell|cmd)\s+(.+)$",
+        text
+    )
+    if m_explicit_shell:
+        do_shell(m_explicit_shell.group(1).strip())
+        return _timed_return(True, "regex")
+
+    m_run = re.match(r"^(?:run|execute)\s+(.+)$", text)
+    if m_run:
+        tail = m_run.group(1).strip()
+        if _is_command_shaped(tail):
+            do_shell(tail)
+            return _timed_return(True, "regex")
+        # Noun phrases like "run a marathon" fall through, never execute in PowerShell
+
+    # file writing: "create file notes.txt with content buy milk", "save file script.py with print('hi')"
+    m = re.match(r"^(?:create\s+file|write\s+file|save\s+file)\s+(\S+)(?:\s+(?:with\s+content|with|saying|content)\s+(.+))?$", text)
+    if m:
+        do_file_write(m.group(1), m.group(2) or "")
+        return True
+
+    # clipboard operations: "copy", "paste", "select all", "undo", "redo", "save"
+    if text in ("copy", "copy that", "copy this", "copy text"):
+        do_clipboard("copy"); return True
+    if text in ("paste", "paste that", "paste this", "paste here"):
+        do_clipboard("paste"); return True
+    if text in ("select all", "select everything", "highlight all"):
+        do_clipboard("select_all"); return True
+    if text in ("undo", "revert", "undo that"):
+        do_clipboard("undo"); return True
+    if text in ("redo", "redo that"):
+        do_clipboard("redo"); return True
+    if text in ("save", "save this", "save document", "save file"):
+        do_clipboard("save"); return True
+
+    # window snapping & desktop
+    if text in ("snap left", "window left", "split left"):
+        do_system("snap_left"); return True
+    if text in ("snap right", "window right", "split right"):
+        do_system("snap_right"); return True
+    if text in ("show desktop", "desktop", "go to desktop", "minimize all"):
+        do_system("show_desktop"); return True
+    if text in ("take screenshot", "screenshot", "capture screen", "screen capture"):
+        do_screenshot(); return True
+    if text in ("volume up", "louder", "turn it up"):
+        do_system("vol_up"); return True
+    if text in ("volume down", "quieter", "turn it down"):
+        do_system("vol_down"); return True
+    if text in ("mute", "unmute", "silence"):
+        do_system("mute"); return True
+
+    # press: "press enter", "press ctrl c", "hit backspace"
+    m = re.match(r"^(press|hit|push|hold)\s+(.+)", text)
+    if m:
+        do_press(m.group(2))
+        return True
+
+    # slack chat: "open chat Alex in slack", "open chat with Alex in slack", "message Alex on slack", "slack Alex"
+    m = re.match(r"^(?:open\s+chat\s+(?:with\s+)?|message\s+|chat\s+(?:with\s+)?)(.+?)\s+(?:in|on)\s+slack$", text)
+    if m:
+        do_slack_chat(m.group(1)); return True
+    m = re.match(r"^slack\s+(?:chat\s+(?:with\s+)?|message\s+)?(.+)", text)
+    if m:
+        do_slack_chat(m.group(1)); return True
+
+    # targeted browser tab controls ("close chrome tab", "close tab", "close this tab")
+    m = re.match(r"^close\s+(chrome|edge|firefox|browser)?\s*tab$", text)
+    if m or text in ("close tab", "close this tab", "browser close tab"):
+        target_b = (m.group(1) if m and m.group(1) and m.group(1) != "browser" else "chrome")
+        do_browser_close_tab(target_b); return True
+
+    # window controls: "close this", "close that", "close window"
+    if text in ("close this", "close that", "close window", "close this window", "close the window") or re.search(r"\bclose (this |the )?window\b", text):
+        do_close_window(); return True
+    if "minimize" in text:
+        do_minimize(); return True
+    if "maximize" in text:
+        do_maximize(); return True
+    if "switch window" in text or "alt tab" in text or text in ("switch", "next window"):
+        do_switch(); return True
+    if text in ("make this window full screen", "make the window full screen",
+                "make this fullscreen", "full screen this window"):
+        pyautogui.press("f11"); return True
+    m = re.match(r"^scroll\s+(up|down)(.*)", text)
+    if m:
+        do_scroll(m.group(1)); return True
+
+    # open: "open notepad", "launch chrome", "start calculator"
+    # (folders first: "open downloads" -> folder, not app)
+    m = re.match(r"^open\s+(downloads|documents|desktop|pictures|music|videos|home|recycle bin)(\s+folder)?$", text)
+    if m:
+        do_open_folder(m.group(1)); return True
+    m = re.match(r"^(open|launch|start)\s+(.+)", text)
+    if m:
+        target = m.group(2).strip()
+        filter_pattern = re.compile(r"\b(?:chat|message|profile|which\s+is|that\s+is|already|song|play)\b", re.IGNORECASE)
+        # If target has multiple apps joined by 'and', resolve them locally (e.g. 'open notepad and display settings')
+        if " and " in target and not filter_pattern.search(target):
+            sub_apps = [a.strip() for a in target.split(" and ")]
+            resolved_apps = [resolve_app_name(a, fuzzy=True) for a in sub_apps]
+            if all(resolved_apps):
+                for app in resolved_apps:
+                    do_open(app)
+                return _timed_return(True, "regex")
+        elif not filter_pattern.search(target) and " and " not in target:
+            if do_open(target):
+                return _timed_return(True, "regex")
+
+
+    # ----- whole computer: power -----
+    if text in ("shutdown", "shut down", "shutdown computer", "shut down computer",
+                "turn off computer", "turn off the computer", "power off"):
+        do_power("shutdown"); return True
+    if text in ("restart", "restart computer", "reboot", "reboot computer"):
+        do_power("restart"); return True
+    if text in ("abort shutdown", "cancel shutdown", "abort restart", "cancel restart"):
+        do_power("abort"); return True
+    if text in ("sleep", "sleep computer", "put computer to sleep"):
+        do_power("sleep"); return True
+    if text in ("sign out", "log out", "log off", "sign out computer"):
+        do_power("signout"); return True
+    if text in ("lock", "lock computer", "lock pc"):
+        do_power("lock"); return True
+
+    # ----- whole computer: kill app / open folder -----
+    m = re.match(r"^(kill|terminate|force close|force quit|close app)\s+(.+)", text)
+    if m:
+        do_kill(m.group(2)); return True
+    # "close notepad" = kill app ("close window/tab" already handled above)
+    m = re.match(r"^close\s+(.+)", text)
+    if m and "window" not in m.group(1) and "tab" not in m.group(1):
+        if m.group(1).strip() not in ("", "it", "that", "this"):
+            do_kill(m.group(1)); return True
+
+    # ----- cursor / mouse -----
+    # "move mouse up 100" / "move cursor left" / "move right two hundred"
+    m = re.match(r"^(move|slide)\s+(mouse|cursor|pointer|arrow)?\s*(up|down|left|right|north|south|east|west)\b(.*)", text)
+    if m:
+        do_move_cursor(m.group(3), (m.group(4) or ""))
+        return True
+    # "move to center" / "move to 500 300" / "move mouse to top right"
+    m = re.match(r"^(move|send|put)\s+(mouse|cursor|pointer|arrow)?\s*to\s+(.+)", text)
+    if m:
+        do_move_to(m.group(3))
+        return True
+    if text in ("mouse position", "cursor position", "where is mouse", "where is cursor",
+                "where is the mouse", "where is the cursor", "show position"):
+        do_mouse_position(); return True
+    if text in ("click", "left click", "click left", "single click"):
+        do_click("left"); return True
+    if text in ("right click", "click right", "right-click"):
+        do_click("right"); return True
+    if text in ("middle click", "click middle"):
+        do_click("middle"); return True
+    if text in ("double click", "double-click", "double left click"):
+        do_click("left", double=True); return True
+
+    # ----- browser -----
+    if text in ("new tab", "open new tab", "browser new tab"):
+        do_browser_new_tab(); return True
+    if text in ("close tab", "close this tab", "browser close tab"):
+        do_browser_close_tab(); return True
+    if text in ("reopen tab", "restore tab", "reopen closed tab"):
+        do_browser_reopen_tab(); return True
+    if text in ("next tab", "switch tab", "next browser tab"):
+        do_browser_next_tab(); return True
+    if text in ("previous tab", "prev tab", "last tab", "previous browser tab"):
+        do_browser_prev_tab(); return True
+    if text in ("refresh", "reload", "refresh page", "reload page"):
+        do_browser_refresh(); return True
+    if text in ("hard refresh", "hard reload"):
+        do_browser_refresh(hard=True); return True
+    if text in ("back", "go back", "browser back", "previous page"):
+        do_browser_back(); return True
+    if text in ("forward", "go forward", "browser forward", "next page"):
+        do_browser_forward(); return True
+    if text in ("address bar", "focus address bar", "go to address bar", "url bar"):
+        do_browser_address(); return True
+    m = re.match(r"^(go to|navigate to|visit|open url|open website|open site)\s+(.+)", text)
+    if m:
+        do_browser_go(m.group(2)); return True
+    m = re.match(r"^(?:on\s+youtube\s+)?(?:play|song)\s+(.+?)(?:\s+on\s+youtube)?$", text)
+    if m and m.group(1).strip():
+        song_query = m.group(1).strip()
+        song_query = re.sub(r"^(?:the\s+song|song|track)\s+", "", song_query).strip()
+        query = urllib.parse.quote_plus(song_query)
+        speaker.say(f"Playing {song_query} on YouTube")
+        do_browser_go(f"https://www.youtube.com/results?search_query={query}")
+        return True
+    m = re.match(r"^search(\s+(for|on\s+youtube|on\s+google|on\s+the\s+web))?\s+(.+)", text)
+    if m and m.group(3):
+        do_browser_search(m.group(3)); return True
+    m = re.match(r"^(google|youtube|bing)\s+(for\s+)?(.+)", text)
+    if m and m.group(3):
+        site = m.group(1)
+        q = m.group(3).strip()
+        do_browser_search(f"site:{site}.com {q}" if site != "google" else q)
+        return True
+    if text.startswith("zoom in"):
+        do_browser_zoom("in"); return True
+    if text.startswith("zoom out"):
+        do_browser_zoom("out"); return True
+    if text.startswith("zoom reset") or text == "reset zoom":
+        do_browser_zoom("reset"); return True
+    if text in ("bookmark", "bookmark this", "add bookmark", "bookmark page"):
+        print("[melody] browser: bookmark (ctrl+d)")
+        pyautogui.hotkey("ctrl", "d"); return True
+    if text in ("history", "show history", "browser history"):
+        print("[melody] browser: history (ctrl+h)")
+        pyautogui.hotkey("ctrl", "h"); return True
+    if text in ("downloads", "show downloads", "browser downloads"):
+        print("[melody] browser: downloads (ctrl+j)")
+        pyautogui.hotkey("ctrl", "j"); return True
+    if text in ("fullscreen", "toggle fullscreen", "full screen"):
+        print("[melody] browser: fullscreen (f11)")
+        pyautogui.press("f11"); return True
+    m = re.match(r"^find\s+(.+)", text)
+    if m:
+        print(f"[melody] browser: find {m.group(1)!r} (ctrl+f)")
+        pyautogui.hotkey("ctrl", "f")
+        pyautogui.typewrite(m.group(1).strip(), interval=0.01)
+        return True
+    if text in ("screenshot", "take screenshot", "screen shot"):
+        do_screenshot(); return True
+    if "volume up" in text or text == "louder":
+        do_press("volumeup"); return True
+    if "volume down" in text or text == "quieter":
+        do_press("volumedown"); return True
+    if "mute" in text:
+        do_press("volumemute"); return True
+
+    if text in ("open", "launch", "start"):
+        ask_user("What would you like me to open?", context="open_target")
+        return True
+    if text in ("play", "song"):
+        ask_user("What would you like me to play?", context="play_target")
+        return True
+    if text in ("search", "find"):
+        ask_user("What would you like me to search for?", context="search_target")
+        return True
+    if text in ("now", "on", "make", "make this", "make this window"):
+        print(f"[melody] waiting for the rest of the command after: {text!r}")
+        return True
+
+    fast_routed = try_fast_local_intent(text, raw)
+    if fast_routed is not None:
+        return _timed_return(fast_routed, "fast-local")
+
+    t_jev = time.perf_counter()
+    routed = try_jev_router(text, raw)
+    if routed is not None:
+        return _timed_return(routed, "jev", t_jev)
+
+    t_brain = time.perf_counter()
+    if try_brain(raw):
+        return _timed_return(True, "brain", t_brain)
+
+    print(f"[melody] didn't understand: {raw.strip()!r}")
+    print("  try: 'type hello', 'press enter', 'open notepad', 'close window', 'scroll down'")
+    print("  mouse: 'move mouse up 100', 'move to center', 'click', 'right click', 'double click'")
+    print("  browser: 'new tab', 'close tab', 'go to youtube.com', 'search cats', 'refresh', 'back'")
+    print("  system: 'open downloads', 'kill notepad', 'lock', 'sleep', 'shutdown', 'restart'")
+    return _timed_return(True, "unrecognized")

@@ -1,0 +1,39 @@
+# -*- mode: python ; coding: utf-8 -*-
+
+
+a = Analysis(
+    ['portable_remote.py'],
+    pathex=[],
+    binaries=[('cloudflared.exe', '.')],
+    datas=[('config.json', '.'), ('apps_index.json', '.'), ('melody_logo.png', '.'), ('melody_logo.ico', '.')],
+    hiddenimports=['melody_logo_data', 'brain', 'jev', 'qrcode', 'qrcode.image.pil', 'PIL.ImageGrab', 'pygetwindow', 'win32gui', 'win32con', 'pyttsx3.drivers', 'pyttsx3.drivers.sapi5'],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=['faster_whisper', 'sounddevice', 'vosk', 'azure', 'tkinter'],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name='MelodyRemote',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=True,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=['melody_logo.ico'],
+)

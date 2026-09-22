@@ -1,0 +1,413 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import actions
+import brain
+
+
+def setUpModule():
+    # Strict hermetic barrier: block any live HTTP/network requests in unit tests.
+    def _blocked_urlopen(*args, **kwargs):
+        raise AssertionError("Hermetic test violation: live network call attempted via urllib.request.urlopen!")
+    setUpModule._patcher = patch("urllib.request.urlopen", side_effect=_blocked_urlopen)
+    setUpModule._patcher.start()
+
+
+def tearDownModule():
+    if hasattr(setUpModule, "_patcher"):
+        setUpModule._patcher.stop()
+
+
+class AppResolutionTests(unittest.TestCase):
+    def test_exact_and_normalized_app_lookup(self):
+        self.assertEqual(actions.resolve_app_name("chrome"), "chrome")
+        self.assertEqual(actions.resolve_app_name("Ch-ro me"), "chrome")
+
+    def test_fuzzy_lookup_is_cached(self):
+        actions._APP_FUZZY_CACHE.pop("chorme", None)
+        self.assertEqual(actions.resolve_app_name("chorme", fuzzy=True), "chrome")
+        self.assertIn("chorme", actions._APP_FUZZY_CACHE)
+
+
+class FastIntentTests(unittest.TestCase):
+    def setUp(self):
+        self._jev_patch = patch("jev.route", return_value=None)
+        self._jev_patch.start()
+
+    def tearDown(self):
+        self._jev_patch.stop()
+        actions._PENDING_CONTEXT = None
+        actions._PENDING_QUESTION = None
+        actions._PENDING_TIME = 0.0
+
+    def test_natural_open_stays_local(self):
+        with patch.object(actions, "do_open") as opened:
+            self.assertTrue(actions.try_fast_local_intent("bring up chrome"))
+            opened.assert_called_once_with("chrome")
+
+    def test_natural_search_stays_local(self):
+        with patch.object(actions, "do_browser_search") as searched:
+            self.assertTrue(actions.try_fast_local_intent("look up fast laptops"))
+            searched.assert_called_once_with("fast laptops")
+
+    def test_natural_dictation_preserves_case(self):
+        with patch.object(actions, "do_type") as typed:
+            self.assertTrue(actions.try_fast_local_intent(
+                "write this down hello world", "Write this down: Hello WORLD!"
+            ))
+            typed.assert_called_once_with("Hello WORLD!")
+
+    def test_macro_executes_without_router(self):
+        with patch.object(actions, "run_brain_actions", return_value=True) as run:
+            self.assertTrue(actions.try_macro("start coding"))
+            run.assert_called_once_with(actions.MACROS["start coding"])
+
+    def test_parser_uses_fast_path_before_network(self):
+        with patch.object(actions, "do_open") as opened, \
+                patch.object(actions, "try_brain") as brain_router, \
+                patch.object(actions, "try_jev_router") as jev_router, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("bring up chrome"))
+            opened.assert_called_once_with("chrome")
+            brain_router.assert_not_called()
+            jev_router.assert_not_called()
+
+    def test_fullscreen_phrase_stays_local(self):
+        with patch.object(actions.pyautogui, "press") as pressed, \
+                patch.object(actions, "try_brain") as brain_router, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("make this window full screen"))
+            pressed.assert_called_once_with("f11")
+            brain_router.assert_not_called()
+
+    def test_misheard_play_command_opens_youtube_search(self):
+        with patch.object(actions, "do_browser_go") as go, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("PUC boyfriend song"))
+            self.assertIn("youtube.com/results?search_query=boyfriend+song", go.call_args.args[0])
+
+    def test_incomplete_open_asks_locally(self):
+        with patch.object(actions, "ask_user") as ask, \
+                patch.object(actions, "try_brain") as brain_router, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("open"))
+            ask.assert_called_once()
+            brain_router.assert_not_called()
+
+    def test_melody_open_slack_launches_slack(self):
+        with patch.object(actions, "do_open") as opened, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("melody open slack"))
+            opened.assert_called_once_with("slack")
+
+    def test_melody_open_slack_with_punctuation_and_caps(self):
+        with patch.object(actions, "do_open") as opened, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("Melody, open Slack."))
+            opened.assert_called_once_with("slack")
+
+    def test_do_open_strips_leading_action_verbs(self):
+        with patch.object(actions.speaker, "say"), \
+                patch.object(actions.os, "startfile") as startfile:
+            actions.do_open("open slack")
+            startfile.assert_called_once_with("slack:")
+
+    def test_pending_open_target_with_verb_response(self):
+        actions._PENDING_CONTEXT = "open_target"
+        with patch.object(actions, "do_open") as opened, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("open slack"))
+            opened.assert_called_once_with("slack")
+
+    def test_clean_speech_wake_words_and_punctuation(self):
+        self.assertEqual(actions.clean_speech("melody open slack"), "open slack")
+        self.assertEqual(actions.clean_speech("Melody, open Slack."), "open slack")
+        self.assertEqual(actions.clean_speech("hey melody: open slack"), "open slack")
+        self.assertEqual(actions.clean_speech("melanie, please open slack"), "open slack")
+        self.assertEqual(actions.clean_speech("melody can you open slack"), "open slack")
+
+
+class ExecutionSpeedTests(unittest.TestCase):
+    def test_action_runner_has_no_unconditional_sleep(self):
+        with patch.object(actions, "do_say"), patch.object(actions.time, "sleep") as sleep:
+            self.assertTrue(actions.run_brain_actions([{"do": "say", "text": "done"}]))
+            sleep.assert_not_called()
+
+    def test_window_wait_returns_as_soon_as_found(self):
+        with patch.object(actions, "activate_app_window", return_value=True) as activate, \
+                patch.object(actions.time, "sleep") as sleep:
+            self.assertTrue(actions.do_wait_window("chrome", timeout=2.5))
+            activate.assert_called_once_with("chrome")
+            sleep.assert_not_called()
+
+    def test_remote_intent_router_is_enabled_but_skips_without_configuration(self):
+        self.assertTrue(actions.CONFIG["jev"]["enabled"])
+        with patch("jev.is_configured", return_value=False) as configured, \
+                patch("jev.route") as route:
+            self.assertIsNone(actions.try_jev_router("an unknown command"))
+            configured.assert_called_once()
+            route.assert_not_called()
+
+    def test_failed_window_wait_stops_plan_before_false_success(self):
+        plan = [
+            {"do": "open", "app": "spotify"},
+            {"do": "wait_window", "title": "spotify", "timeout": 0.1},
+            {"do": "say", "text": "Spotify is playing"},
+        ]
+        with patch.object(actions, "do_open"), \
+                patch.object(actions, "do_wait_window", return_value=False), \
+                patch.object(actions, "do_say") as say:
+            self.assertTrue(actions.run_brain_actions(plan))
+            say.assert_not_called()
+
+
+class PlanCacheTests(unittest.TestCase):
+    def test_vertex_is_the_only_gateway_provider(self):
+        self.assertEqual(brain.get_gateway_providers(), ["vertex"])
+
+    def test_plan_cache_round_trip(self):
+        old_path = brain.CACHE_PATH
+        old_cache = brain._PLAN_CACHE
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                brain.CACHE_PATH = os.path.join(directory, "plans.json")
+                brain._PLAN_CACHE = None
+                expected = [{"do": "open", "app": "chrome"}]
+                brain.cache_actions("  Open   Chrome  ", expected)
+                brain._PLAN_CACHE = None
+                actual = brain.get_cached_actions("open chrome")
+                self.assertEqual(actual, expected)
+        finally:
+            brain.CACHE_PATH = old_path
+            brain._PLAN_CACHE = old_cache
+
+    def test_dynamic_answers_are_not_cached(self):
+        old_path = brain.CACHE_PATH
+        old_cache = brain._PLAN_CACHE
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                brain.CACHE_PATH = os.path.join(directory, "plans.json")
+                brain._PLAN_CACHE = None
+                brain.cache_actions("what time is it", [{"do": "answer", "text": "now"}])
+                self.assertIsNone(brain.get_cached_actions("what time is it"))
+        finally:
+            brain.CACHE_PATH = old_path
+            brain._PLAN_CACHE = old_cache
+
+    def test_invalid_action_is_not_cached(self):
+        old_path = brain.CACHE_PATH
+        old_cache = brain._PLAN_CACHE
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                brain.CACHE_PATH = os.path.join(directory, "plans.json")
+                brain._PLAN_CACHE = None
+                brain.cache_actions("bad plan", [{"do": "not-a-real-action"}])
+                self.assertIsNone(brain.get_cached_actions("bad plan"))
+        finally:
+            brain.CACHE_PATH = old_path
+            brain._PLAN_CACHE = old_cache
+
+
+class AssistantIntelligenceTests(unittest.TestCase):
+    def setUp(self):
+        self._jev_patch = patch("jev.route", return_value=None)
+        self._jev_patch.start()
+
+    def tearDown(self):
+        self._jev_patch.stop()
+        actions._PENDING_CONTEXT = None
+        actions._PENDING_QUESTION = None
+        actions._PENDING_TIME = 0.0
+
+    def test_slack_chat_phrase_reaches_brain_and_executes(self):
+        with patch.object(actions, "try_brain", return_value=True) as brain_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("now open chat of aman mishra"))
+            brain_patch.assert_called_once()
+
+    def test_already_opened_app_reaches_brain_and_switches(self):
+        with patch.object(actions, "try_brain", return_value=True) as brain_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("open the chrome which is already opened"))
+            brain_patch.assert_called_once()
+
+    def test_do_open_brings_existing_window_forward(self):
+        with patch.object(actions, "activate_app_window", return_value=True) as activate_patch, \
+                patch.object(actions.speaker, "say") as say_patch, \
+                patch.object(actions.subprocess, "Popen") as popen_patch:
+            self.assertTrue(actions.do_open("chrome"))
+            activate_patch.assert_called_with("chrome")
+            say_patch.assert_called_with("Switching to chrome")
+            popen_patch.assert_not_called()
+
+    def test_play_song_speaks_and_calls_browser_go(self):
+        with patch.object(actions, "do_browser_go") as go_patch, \
+                patch.object(actions.speaker, "say") as say_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("play starboy"))
+            say_patch.assert_called_with("Playing starboy on YouTube")
+            self.assertIn("starboy", go_patch.call_args.args[0])
+
+    def test_conversational_answer_speaks_aloud(self):
+        with patch.object(actions.speaker, "say") as say_patch:
+            self.assertTrue(actions.run_brain_actions([{"do": "answer", "text": "I am doing great!"}]))
+            say_patch.assert_called_once_with("I am doing great!")
+
+    def test_clear_memory_phrase_resets_history(self):
+        brain.add_history("user", "remember this")
+        self.assertTrue(len(brain.get_history()) > 0)
+        with patch.object(actions.speaker, "say") as say_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("clear memory"))
+            say_patch.assert_called_once_with("Memory cleared. What's next?")
+            self.assertEqual(len(brain.get_history()), 0)
+
+    def test_python_exec_runs_code(self):
+        with patch("builtins.print") as print_patch:
+            self.assertTrue(actions.do_python_exec("x = 5 + 5"))
+
+    def test_excel_action_dispatch(self):
+        with patch.object(actions, "do_excel", return_value=True) as excel_patch:
+            self.assertTrue(actions.run_brain_actions([{"do": "excel", "op": "set_cells", "cells": {"A1": "Revenue"}}]))
+            excel_patch.assert_called_once()
+
+
+class BuildPhaseTests(unittest.TestCase):
+    def setUp(self):
+        self._jev_patch = patch("jev.route", return_value=None)
+        self._jev_patch.start()
+
+    def tearDown(self):
+        self._jev_patch.stop()
+        actions._PENDING_CONTEXT = None
+        actions._PENDING_QUESTION = None
+        actions._PENDING_TIME = 0.0
+
+    def test_composition_request_bypasses_offline_type_to_brain(self):
+        with patch.object(actions, "do_type") as typed, \
+                patch.object(actions, "try_brain", return_value=True) as brain_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("write an email saying happy birthday"))
+            typed.assert_not_called()
+            brain_patch.assert_called_once()
+
+    def test_pure_dictation_stays_on_offline_type_path(self):
+        with patch.object(actions, "do_type") as typed, \
+                patch.object(actions, "try_brain") as brain_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("type hello world"))
+            typed.assert_called_once_with("hello world")
+            brain_patch.assert_not_called()
+
+    def test_shell_regex_executes_only_command_shaped_tails(self):
+        with patch.object(actions, "do_shell") as shell_patch, \
+                patch.object(actions, "try_brain") as brain_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            # Command shaped: ping
+            actions.parse_and_run("run ping 8.8.8.8")
+            shell_patch.assert_called_with("ping 8.8.8.8")
+
+            # Command shaped: ipconfig
+            actions.parse_and_run("run ipconfig")
+            shell_patch.assert_called_with("ipconfig")
+
+            # Explicit shell keyword
+            actions.parse_and_run("terminal git status")
+            shell_patch.assert_called_with("git status")
+
+            shell_patch.reset_mock()
+            # Non-command noun phrase: "run a marathon" must fall through and never call do_shell!
+            actions.parse_and_run("run a marathon")
+            shell_patch.assert_not_called()
+
+    def test_whole_word_matching_in_compound_goal(self):
+        # "play" inside "display" must not trigger compound goal
+        self.assertFalse(actions.is_compound_goal("open notepad and display settings"))
+        with patch.object(actions, "do_open") as open_patch, \
+                patch.object(actions, "try_brain") as brain_patch, \
+                patch.object(actions, "try_jev_router") as jev_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("open notepad and display settings"))
+            brain_patch.assert_not_called()
+            jev_patch.assert_not_called()
+            self.assertEqual(open_patch.call_count, 2)
+
+    def test_jev_triage_ordering(self):
+        # 1. High confidence open executes locally
+        with patch("jev.is_configured", return_value=True), \
+                patch("jev.route", return_value=("open", 0.95, 0.0)), \
+                patch.object(actions, "do_open") as open_patch:
+            self.assertTrue(actions.try_jev_router("open notepad"))
+            open_patch.assert_called_once_with("notepad")
+
+        # 2. Low confidence falls through to Gemini (returns None)
+        with patch("jev.is_configured", return_value=True), \
+                patch("jev.route", return_value=("open", 0.35, 0.0)):
+            self.assertIsNone(actions.try_jev_router("open something ambiguous"))
+
+        # 3. Answer intent falls through to Gemini (returns None)
+        with patch("jev.is_configured", return_value=True), \
+                patch("jev.route", return_value=("answer", 0.92, 0.0)):
+            self.assertIsNone(actions.try_jev_router("what is the weather"))
+
+        # 4. Jev failure falls through to Gemini without failing command
+        with patch("jev.is_configured", return_value=True), \
+                patch("jev.route", side_effect=Exception("network timeout")):
+            self.assertIsNone(actions.try_jev_router("any command"))
+
+    def test_pending_question_expiry_and_cancel_words(self):
+        actions.ask_user("Which Chrome profile?", context="chrome_profile")
+        self.assertEqual(actions._PENDING_CONTEXT, "chrome_profile")
+
+        # Cancel word clears context
+        with patch.object(actions.speaker, "say") as say_patch:
+            self.assertTrue(actions.parse_and_run("cancel"))
+            self.assertIsNone(actions._PENDING_CONTEXT)
+            say_patch.assert_called_with("Cancelled.")
+
+        # Stale context after 20s expires
+        actions.ask_user("Which Chrome profile?", context="chrome_profile")
+        actions._PENDING_TIME = actions.time.time() - 25.0  # 25 seconds ago
+        with patch.object(actions, "do_chrome_profile") as chrome_patch, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            actions.parse_and_run("notepad")
+            chrome_patch.assert_not_called()
+            self.assertIsNone(actions._PENDING_CONTEXT)
+
+    def test_loop_guard_allows_rapid_repeats(self):
+        with patch.object(actions, "do_scroll") as scroll_patch, \
+                patch.object(actions.speaker, "say") as say_patch:
+            # Repeating "scroll down" 3 times must execute 3 times
+            for _ in range(3):
+                self.assertTrue(actions.parse_and_run("scroll down"))
+            self.assertEqual(scroll_patch.call_count, 3)
+            say_patch.assert_not_called()
+
+    def test_clipboard_restore_in_do_type(self):
+        with patch.object(actions.pyperclip, "paste", return_value="PREVIOUS_CLIPBOARD_TEXT"), \
+                patch.object(actions.pyperclip, "copy") as copy_patch, \
+                patch.object(actions.pyautogui, "hotkey"):
+            actions.do_type("A long sentence that triggers clipboard paste workflow.")
+            # Verify old clipboard is restored
+            copy_patch.assert_called_with("PREVIOUS_CLIPBOARD_TEXT")
+
+    def test_plan_cache_ttl_expiration(self):
+        old_path = brain.CACHE_PATH
+        old_cache = brain._PLAN_CACHE
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                brain.CACHE_PATH = os.path.join(directory, "plans.json")
+                brain._PLAN_CACHE = None
+                brain.cache_actions("open test app", [{"do": "open", "app": "test"}])
+                # Manually age the cached entry past TTL (e.g. 8 days)
+                brain._load_cache()["open test app"]["saved_at"] = actions.time.time() - (86400 * 8)
+                self.assertIsNone(brain.get_cached_actions("open test app"))
+        finally:
+            brain.CACHE_PATH = old_path
+            brain._PLAN_CACHE = old_cache
+
+
+if __name__ == "__main__":
+    unittest.main()
