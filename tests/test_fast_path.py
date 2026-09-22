@@ -664,6 +664,45 @@ class GeminiVisionTests(unittest.TestCase):
             self.assertTrue(actions.run_brain_actions([{"do": "gemini_vision", "op": "click", "target": "second video"}]))
             mock_click.assert_called_once_with("second video")
 
+    def test_gemini_screen_locate_coordinate_projection_on_4k(self):
+        import brain
+        from PIL import Image
+        img_4k = Image.new("RGB", (3840, 2160))
+        # 1. Standard 4K preserves 1:1 coordinates (no downscaling distortion)
+        with patch.object(brain, "call_gemini_vision", return_value='```json\n{"x": 2800, "y": 1600, "description": "Retry Button"}\n```'):
+            res = brain.gemini_screen_locate("Retry Button", image=img_4k)
+            self.assertIsNotNone(res)
+            self.assertEqual(res["x"], 2800)
+            self.assertEqual(res["y"], 1600)
+            self.assertEqual(res["description"], "Retry Button")
+
+        # 2. Extreme multi-monitor / ultra-wide screen (>3840px) scales and projects back
+        img_wide = Image.new("RGB", (7680, 2160))
+        with patch.object(brain, "call_gemini_vision", return_value='```json\n{"x": 1920, "y": 540, "description": "Wide Target"}\n```'):
+            res_wide = brain.gemini_screen_locate("Wide Target", image=img_wide)
+            self.assertIsNotNone(res_wide)
+            # 7680 scaled to 3840 -> scale factor 2.0 -> 1920 * 2 = 3840
+            self.assertEqual(res_wide["x"], 3840)
+            self.assertEqual(res_wide["y"], 1080)
+            self.assertEqual(res_wide["description"], "Wide Target")
+
+
+    def test_post_gateway_provider_capacity_fallback(self):
+        import brain
+        import urllib.error
+        import io
+        err_fp = io.BytesIO(b'{"error":{"message":"The request limited providers for this model and they are currently at capacity. Providers considered: vertex."}}')
+        http_429 = urllib.error.HTTPError("https://ai-gateway.vercel.sh/v1/chat/completions", 429, "Too Many Requests", {}, err_fp)
+        success_resp = io.BytesIO(b'{"choices":[{"message":{"content":"fallback success"}}]}')
+
+        with patch("urllib.request.urlopen", side_effect=[http_429, success_resp]), \
+                patch("time.sleep"):
+            body_dict = {"model": "google/gemini-2.5-flash", "providerOptions": {"gateway": {"only": ["vertex"]}}}
+            res = brain._post_gateway_chat(body_dict, "dummy_key")
+            self.assertIsNotNone(res)
+            self.assertEqual(res["choices"][0]["message"]["content"], "fallback success")
+            self.assertNotIn("providerOptions", body_dict)
+
 
 if __name__ == "__main__":
     unittest.main()

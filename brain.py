@@ -274,6 +274,26 @@ def _extract_json(text):
         return None
 
 
+def _extract_dict(text: str) -> Optional[dict]:
+    """Extract a single JSON dictionary object from LLM response text."""
+    if not text:
+        return None
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    raw = m.group(1) if m else None
+    if not raw:
+        i, j = text.find("{"), text.rfind("}")
+        if 0 <= i < j:
+            raw = text[i:j + 1]
+    if raw:
+        try:
+            d = json.loads(raw)
+            if isinstance(d, dict):
+                return d
+        except Exception:
+            pass
+    return None
+
+
 # --- MULTI-TURN CONVERSATION MEMORY BUFFER ---
 _CONVERSATION_HISTORY = []
 _HISTORY_LOCK = threading.Lock()
@@ -342,7 +362,7 @@ def understand(command: str, app_names: list, active_window: str = None, timeout
     messages.extend(history)
     messages.append({"role": "user", "content": user_prompt})
 
-    body = json.dumps({
+    body_dict = {
         "model": model,
         "temperature": 0.1,
         "max_tokens": 2048,
@@ -352,15 +372,13 @@ def understand(command: str, app_names: list, active_window: str = None, timeout
             },
         },
         "messages": messages,
-    }).encode()
+    }
 
     try:
-        req = urllib.request.Request(
-            GATEWAY_URL, data=body,
-            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode())
-        content = data["choices"][0]["message"]["content"] or ""
+        data = _post_gateway_chat(body_dict, key, timeout=timeout)
+        if not data:
+            return None
+        content = data.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
         actions = _extract_json(content)
         if actions:
             # Record in conversation history for multi-turn continuity
@@ -370,12 +388,74 @@ def understand(command: str, app_names: list, active_window: str = None, timeout
                 cache_actions(command, actions)
         return actions
     except Exception as e:
-        print(f"[brain] gateway error: {e}")
+        print(f"[brain] understand error: {e}")
         return None
 
 
-def call_gemini_vision(prompt: str, image=None, timeout: int = 25) -> Optional[str]:
+def _post_gateway_chat(body_dict: dict, key: str, timeout: int = 25) -> Optional[dict]:
+    """Execute chat completion request against Vercel AI Gateway with:
+    1. Multi-provider fallback (drops strict provider restrictions on 429 capacity or 503).
+    2. Exponential backoff retry on transient rate-limits or network glitches.
+    Returns response JSON dict, or None on permanent failure.
+    """
+    import urllib.error
+    max_attempts = 3
+    delay = 0.5
+
+    for attempt in range(1, max_attempts + 1):
+        body = json.dumps(body_dict).encode("utf-8")
+        req = urllib.request.Request(
+            GATEWAY_URL,
+            data=body,
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            err_msg = ""
+            try:
+                err_msg = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+
+            is_rate_limit = (e.code == 429) or ("rate_limit" in err_msg) or ("at capacity" in err_msg)
+            is_server_error = e.code in (500, 502, 503, 504)
+
+            # Drop strict provider filter on rate-limit / capacity error to allow multi-provider fallback
+            if (is_rate_limit or is_server_error) and "providerOptions" in body_dict:
+                print(f"[brain] provider at capacity ({e.code}); dropping restriction for multi-provider fallback...")
+                body_dict.pop("providerOptions", None)
+                if attempt < max_attempts:
+                    time.sleep(delay)
+                    delay *= 1.5
+                    continue
+
+            if (is_rate_limit or is_server_error) and attempt < max_attempts:
+                print(f"[brain] gateway retry {attempt}/{max_attempts} after backoff ({e.code})...")
+                time.sleep(delay)
+                delay *= 1.5
+                continue
+
+            print(f"[brain] gateway http error {e.code}: {e.reason}")
+            return None
+        except Exception as e:
+            if attempt < max_attempts:
+                print(f"[brain] gateway connection glitch ({e}); retrying {attempt}/{max_attempts}...")
+                time.sleep(delay)
+                delay *= 1.5
+                continue
+            print(f"[brain] gateway error: {e}")
+            return None
+    return None
+
+
+def call_gemini_vision(prompt: str, image=None, timeout: int = 25, max_dimension: Optional[int] = 1920) -> Optional[str]:
     """Capture screen (or use provided PIL Image) and send to Gemini 2.5 Flash Vision.
+    
+    If max_dimension is specified, downscales images exceeding that dimension
+    to preserve fast network transmission. Pass max_dimension=None to preserve
+    native 1:1 pixel resolution (crucial for visual coordinate localization).
     Returns the generated text response, or None on failure.
     """
     key, model = get_conf()
@@ -395,11 +475,10 @@ def call_gemini_vision(prompt: str, image=None, timeout: int = 25) -> Optional[s
     try:
         import io
         import base64
-        # Preserve original dimensions for OCR, resize only if larger than 1920 to keep fast latency
         orig_w, orig_h = image.size
         max_dim = max(orig_w, orig_h)
-        if max_dim > 1920:
-            scale = 1920.0 / max_dim
+        if max_dimension is not None and max_dim > max_dimension:
+            scale = float(max_dimension) / max_dim
             img_to_send = image.resize((int(orig_w * scale), int(orig_h * scale)))
         else:
             img_to_send = image
@@ -426,90 +505,149 @@ def call_gemini_vision(prompt: str, image=None, timeout: int = 25) -> Optional[s
         "model": model,
         "temperature": 0.1,
         "max_tokens": 2048,
+        "providerOptions": {
+            "gateway": {
+                "only": get_gateway_providers(),
+            },
+        },
         "messages": messages,
     }
 
-    body = json.dumps(body_dict).encode("utf-8")
-
-    try:
-        req = urllib.request.Request(
-            GATEWAY_URL,
-            data=body,
-            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode())
-        content = data["choices"][0]["message"]["content"] or ""
-        return content.strip()
-    except Exception as e:
-        print(f"[brain] vision gateway error: {e}")
+    data = _post_gateway_chat(body_dict, key, timeout=timeout)
+    if not data:
         return None
+    content = data.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
+    return content.strip()
 
 
-def gemini_screen_ocr(timeout: int = 25) -> Optional[str]:
+def gemini_screen_ocr(timeout: int = 25, image=None) -> Optional[str]:
     """Extract all visible text from the screen using Gemini Vision."""
     prompt = (
         "Transcribe all readable text from this computer screen clearly and accurately. "
         "Preserve layout, headings, code, and tables where possible. "
         "Do not include any conversational preamble, intro, or outro; output only the extracted text."
     )
-    return call_gemini_vision(prompt, timeout=timeout)
+    return call_gemini_vision(prompt, image=image, timeout=timeout)
 
 
-def gemini_screen_qa(question: str, timeout: int = 25) -> Optional[str]:
+def gemini_screen_qa(question: str, timeout: int = 25, image=None) -> Optional[str]:
     """Ask a question about what is visible on screen or summarize it."""
     prompt = (
         f"Look at this screenshot of the computer screen and answer the user's request accurately and concisely:\n"
         f"User request: {question}\n"
         "Keep the explanation clear, natural, and direct (1-3 sentences unless more detail was specifically requested)."
     )
-    return call_gemini_vision(prompt, timeout=timeout)
+    return call_gemini_vision(prompt, image=image, timeout=timeout)
 
 
-def gemini_screen_locate(query: str, timeout: int = 25) -> Optional[dict]:
-    """Find the pixel coordinates of a visual element or action on screen (e.g. 'the second video')."""
-    try:
-        from PIL import ImageGrab
-        img = ImageGrab.grab()
-    except Exception as e:
-        print(f"[brain] locate grab error: {e}")
-        return None
+def gemini_screen_locate(query: str, timeout: int = 25, image=None) -> Optional[dict]:
+    """Find the pixel coordinates of a visual element on screen (e.g. 'the second video').
+    
+    Accurately handles arbitrary screen resolutions (1080p, 1440p, 4K, HiDPI) by:
+    1. Skipping downscale for standard displays up to 4K (3840px) to preserve 1:1 native desktop coordinates.
+    2. Explicitly informing Gemini of the exact pixel dimensions (send_w, send_h) matching the delivered image.
+    3. Projecting returned coordinates back to full desktop pixel space if downscaling is ever needed (>3840px).
+    """
+    if image is None:
+        try:
+            from PIL import ImageGrab
+            image = ImageGrab.grab()
+        except Exception as e:
+            print(f"[brain] locate grab error: {e}")
+            return None
 
-    orig_w, orig_h = img.size
+    orig_w, orig_h = image.size
+    max_dim = max(orig_w, orig_h)
+
+    # For screens up to 4K (3840px), keep 1:1 native resolution so prompt and pixels agree exactly.
+    # For extreme multi-monitor setups (>3840px), cap at 3840px and scale coordinates proportionally.
+    if max_dim > 3840:
+        scale = 3840.0 / max_dim
+        send_w = int(orig_w * scale)
+        send_h = int(orig_h * scale)
+        img_to_send = image.resize((send_w, send_h))
+        scale_x = orig_w / float(send_w)
+        scale_y = orig_h / float(send_h)
+    else:
+        send_w, send_h = orig_w, orig_h
+        img_to_send = image
+        scale_x = 1.0
+        scale_y = 1.0
+
     prompt = (
-        f"Look at this screenshot of the computer screen ({orig_w}x{orig_h} resolution). "
-        f"The user wants to click/select: '{query}'. "
-        "Find the center pixel coordinates (X, Y) corresponding to this item on the screen. "
-        "Respond ONLY with a JSON object in this exact schema, nothing else:\n"
+        f"Look at this screenshot of the computer screen ({send_w}x{send_h} resolution). "
+        f"Locate the UI element to click: '{query}'. "
+        "Detect its 2D bounding box [ymin, xmin, ymax, xmax] on a normalized scale from 0 to 1000 (where 0 is top/left and 1000 is bottom/right). "
+        "Respond ONLY with a JSON object in this format:\n"
         "```json\n"
-        '{"x": <int>, "y": <int>, "description": "<brief description of the matched item>"}\n'
+        f'{{"box_2d": [ymin, xmin, ymax, xmax], "point": [center_y, center_x], "description": "{query}"}}\n'
         "```"
     )
-    raw = call_gemini_vision(prompt, image=img, timeout=timeout)
+    raw = call_gemini_vision(prompt, image=img_to_send, timeout=timeout, max_dimension=None)
     if not raw:
         return None
 
-    data = _extract_json(raw)
-    if data and "x" in data and "y" in data:
-        try:
-            return {
-                "x": int(data["x"]),
-                "y": int(data["y"]),
-                "description": str(data.get("description", query)),
-            }
-        except Exception:
-            pass
+    desc = query
+    data = _extract_dict(raw)
+    rx, ry = None, None
+    if data:
+        desc = str(data.get("description", query))
+        if any(k in data for k in ("box_2d", "2d", "bbox")):
+            box = data.get("box_2d") or data.get("2d") or data.get("bbox")
+            if isinstance(box, (list, tuple)) and len(box) >= 4:
+                try:
+                    ymin, xmin, ymax, xmax = map(float, box[:4])
+                    if max(ymin, xmin, ymax, xmax) <= 1000 and max(send_w, send_h) > 1000:
+                        rx = ((xmin + xmax) / 2000.0) * send_w
+                        ry = ((ymin + ymax) / 2000.0) * send_h
+                    else:
+                        rx = (xmin + xmax) / 2.0
+                        ry = (ymin + ymax) / 2.0
+                except (ValueError, TypeError):
+                    pass
 
-    # Regex fallback
-    m = re.search(r'"x"\s*:\s*(\d+).*?"y"\s*:\s*(\d+)', raw, re.S)
-    if m:
-        try:
-            return {
-                "x": int(m.group(1)),
-                "y": int(m.group(2)),
-                "description": query,
-            }
-        except Exception:
-            pass
-    return None
+        if rx is None and "point" in data and isinstance(data["point"], (list, tuple)) and len(data["point"]) >= 2:
+            try:
+                py, px = map(float, data["point"][:2])
+                if max(py, px) <= 1000 and max(send_w, send_h) > 1000:
+                    rx = (px / 1000.0) * send_w
+                    ry = (py / 1000.0) * send_h
+                else:
+                    rx, ry = px, py
+            except (ValueError, TypeError):
+                pass
 
+        if rx is None and "x" in data and "y" in data:
+            try:
+                dx = float(data["x"])
+                dy = float(data["y"])
+                if dx <= 1000 and dy <= 1000 and max(send_w, send_h) > 1000:
+                    rx = (dx / 1000.0) * send_w
+                    ry = (dy / 1000.0) * send_h
+                else:
+                    rx, ry = dx, dy
+            except (ValueError, TypeError):
+                pass
+
+    if rx is None or ry is None:
+        # Regex fallback
+        m = re.search(r'"x"\s*:\s*(\d+).*?"y"\s*:\s*(\d+)', raw, re.S)
+        if m:
+            rx, ry = float(m.group(1)), float(m.group(2))
+
+    if rx is None or ry is None:
+        return None
+
+    # Project coordinates back to desktop resolution
+    desktop_x = int(round(rx * scale_x))
+    desktop_y = int(round(ry * scale_y))
+
+    # Clamp to valid screen bounds
+    desktop_x = max(0, min(orig_w - 1, desktop_x))
+    desktop_y = max(0, min(orig_h - 1, desktop_y))
+
+    return {
+        "x": desktop_x,
+        "y": desktop_y,
+        "description": desc,
+    }
