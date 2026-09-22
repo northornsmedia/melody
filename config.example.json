@@ -1,0 +1,71 @@
+{
+  "wake_words": ["melody", "melanie", "melodie", "melodi", "mellody"],
+  "model_dir": "model/vosk-model-small-en-us-0.15",
+  "sample_rate": 16000,
+  "type_delay": 0.02,
+  "action_settle_delay": 0.03,
+  "engine": "whisper",
+  "whisper_model": "small",
+  "energy_threshold": null,
+  "mic_device": null,
+  "tts": true,
+  "groq": {
+    "key": ""
+  },
+  "azure": {
+    "key": "",
+    "region": "eastus",
+    "language": "en-US"
+  },
+  "vercel": {
+    "key": "YOUR_VERCEL_AI_GATEWAY_KEY",
+    "model": "google/gemini-2.5-flash",
+    "providers": ["vertex"]
+  },
+  "jev": {
+    "enabled": true,
+    "min_confidence": 0.6,
+    "destructive_threshold": 0.7
+  },
+  "plan_cache_ttl_seconds": 604800,
+  "chrome_profiles": [
+    {
+      "name": "Profile 1",
+      "dir": "Default",
+      "press_count": 0,
+      "aliases": ["first", "1", "one"]
+    }
+  ],
+  "apps": {
+    "notepad": "notepad.exe",
+    "calculator": "calc.exe",
+    "paint": "mspaint.exe",
+    "explorer": "explorer.exe",
+    "files": "explorer.exe",
+    "settings": "ms-settings:",
+    "cmd": "cmd.exe",
+    "terminal": "wt.exe",
+    "task manager": "taskmgr.exe",
+    "chrome": "chrome.exe",
+    "edge": "msedge.exe",
+    "firefox": "firefox.exe",
+    "vscode": "code",
+    "code": "code",
+    "word": "winword.exe",
+    "excel": "excel.exe",
+    "spotify": "spotify.exe",
+    "slack": "slack:"
+  },
+  "macros": {
+    "start coding": [
+      {"do": "open", "app": "code"}
+    ],
+    "open coding setup": [
+      {"do": "open", "app": "code"},
+      {"do": "open", "app": "terminal"}
+    ],
+    "start browsing": [
+      {"do": "open", "app": "chrome"}
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+# Credentials and sensitive configuration
+config.json
+*.key
+.env
+REMOTE_URL.txt
+
+# Binary and large artifacts
+cloudflared.exe
+model/
+build/
+dist/
+
+# Python and cache files
+__pycache__/
+*.py[cod]
+*$py.class
+.melody_plan_cache.json
+test_out.txt
+test_err.txt
+*.log
