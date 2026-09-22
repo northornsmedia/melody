@@ -169,13 +169,14 @@ def start_cloudflare_tunnel(port: int):
     if not cf_path:
         return None, None
     try:
-        import subprocess, re
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         p = subprocess.Popen(
             [cf_path, "tunnel", "--url", f"http://127.0.0.1:{port}"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-            bufsize=1
+            bufsize=1,
+            creationflags=flags
         )
         t0 = time.time()
         for line in p.stdout:

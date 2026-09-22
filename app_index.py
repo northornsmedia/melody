@@ -45,8 +45,10 @@ def _resolve_lnk(path):
         try:  # fallback: powershell COM (no extra deps)
             ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('"
                   + path.replace("'", "''") + "'); $s.TargetPath")
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                               capture_output=True, text=True, timeout=15)
+                               capture_output=True, text=True, timeout=15,
+                               creationflags=flags)
             return r.stdout.strip()
         except Exception:
             return ""

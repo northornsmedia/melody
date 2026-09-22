@@ -753,7 +753,8 @@ def do_kill(app_name: str):
     speaker.say(f"Closing {app_name}")
     activate_app_window(app_name)
     time.sleep(0.1)
-    subprocess.Popen(f'taskkill /IM "{exe}" /F', shell=True)
+    _no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    subprocess.Popen(f'taskkill /IM "{exe}" /F', shell=True, creationflags=_no_window)
 
 def do_shell(command: str, speak_output: bool = True) -> str:
     """Execute arbitrary computer / terminal / PowerShell commands with unrestricted access."""
@@ -762,13 +763,15 @@ def do_shell(command: str, speak_output: bool = True) -> str:
         return ""
     print(f"[melody] executing system command: {command}")
     try:
+        _no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         p = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
             capture_output=True,
             text=True,
             timeout=30,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
+            creationflags=_no_window
         )
         out = (p.stdout or "").strip()
         err = (p.stderr or "").strip()
