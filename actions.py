@@ -716,6 +716,48 @@ def do_screenshot():
     pyautogui.screenshot(path)
     print(f"[melody] screenshot saved to {path}")
 
+def do_ocr_copy() -> bool:
+    """Extract visible text from screen using native Windows OCR and copy to clipboard."""
+    try:
+        import win_ocr
+        import pyperclip
+        data = win_ocr.grab_screen_and_ocr()
+        text = (data.get("text") or "").strip()
+        if not text:
+            speaker.say("No text found on screen.")
+            print("[melody] [ocr] no text recognized on screen.")
+            return False
+        pyperclip.copy(text)
+        speaker.say("Screen text copied to clipboard.")
+        print(f"[melody] [ocr] copied {len(text)} characters to clipboard.")
+        return True
+    except Exception as e:
+        print(f"[melody] [ocr] error: {e}")
+        speaker.say("Could not read screen text.")
+        return False
+
+def do_ocr_click(target_text: str) -> bool:
+    """Find target text on screen using native Windows OCR and click it."""
+    target_text = target_text.strip()
+    if not target_text:
+        return False
+    try:
+        import win_ocr
+        print(f"[melody] [ocr] searching for text to click: {target_text!r}")
+        coords = win_ocr.find_text_on_screen(target_text)
+        if not coords:
+            speaker.say(f"Could not find '{target_text}' on screen.")
+            print(f"[melody] [ocr] '{target_text}' not found on screen.")
+            return False
+        x, y = coords["x"], coords["y"]
+        pyautogui.click(x, y)
+        speaker.say(f"Clicked {target_text}")
+        print(f"[melody] [ocr] clicked {coords.get('matched', target_text)!r} at ({x}, {y})")
+        return True
+    except Exception as e:
+        print(f"[melody] [ocr] click error: {e}")
+        return False
+
 # ---------- system / whole computer ----------
 
 def do_power(action: str):
@@ -1672,6 +1714,41 @@ def try_fast_local_intent(text: str, raw: str = None):
         resolved = resolve_app_name(target) or resolve_app_name(target, fuzzy=True) or target
         do_kill(resolved)
         return True
+
+    # OCR Screen copy: English, Hinglish, and Devanagari
+    if re.match(r"^(?:please\s+)?(?:copy\s+(?:the\s+)?screen\s+text|read\s+(?:the\s+)?screen|extract\s+(?:the\s+)?text\s+from\s+screen|ocr\s+screen|copy\s+text\s+on\s+screen)$", text, re.IGNORECASE):
+        do_ocr_copy()
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:screen\s+(?:ka\s+)?text\s+copy\s*karo|screen\s+read\s*karo|screen\s+se\s+text\s+nikalo)$", text, re.IGNORECASE):
+        do_ocr_copy()
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:स्क्रीन\s+(?:का\s+)?टेक्स्ट\s+कॉपी\s*करो|स्क्रीन\s+पढ़ो|स्क्रीन\s+का\s+टेक्स्ट\s+निकालो)$", text):
+        do_ocr_copy()
+        return True
+
+    # OCR Screen click: "click where it says [word]", "click on [word]", "[word] par click karo"
+    m = re.match(r"^(?:please\s+)?(?:click\s+(?:on\s+)?(?:where\s+it\s+says\s+|the\s+text\s+|button\s+)?)(.+)$", text, re.IGNORECASE)
+    if m:
+        target = m.group(1).strip()
+        if target and not any(target.startswith(k) for k in ("open ", "close ", "run ", "start ", "search ")):
+            if do_ocr_click(target):
+                return True
+
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(.+?)\s+(?:par\s+click\s*karo|click\s*karo)$", text, re.IGNORECASE)
+    if m:
+        target = m.group(1).strip()
+        if target and target not in ("volume", "gaana", "song"):
+            if do_ocr_click(target):
+                return True
+
+    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(.+?)\s+(?:पर\s+क्लिक\s*करो|क्लिक\s*करो)$", text)
+    if m:
+        target = m.group(1).strip()
+        if target:
+            if do_ocr_click(target):
+                return True
 
     return None
 

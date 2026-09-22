@@ -544,5 +544,48 @@ class HinglishIntentTests(unittest.TestCase):
             sys_patch.assert_called_with("mute")
 
 
+class NativeOcrTests(unittest.TestCase):
+    def test_ocr_copy_stays_local_and_hermetic(self):
+        with patch.object(actions, "do_ocr_copy", return_value=True) as ocr_copy, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("copy screen text"))
+            ocr_copy.assert_called_once()
+
+            self.assertTrue(actions.parse_and_run("read screen"))
+            self.assertEqual(ocr_copy.call_count, 2)
+
+            self.assertTrue(actions.parse_and_run("screen text copy karo"))
+            self.assertEqual(ocr_copy.call_count, 3)
+
+            self.assertTrue(actions.parse_and_run("स्क्रीन टेक्स्ट कॉपी करो"))
+            self.assertEqual(ocr_copy.call_count, 4)
+
+    def test_ocr_click_stays_local_and_hermetic(self):
+        with patch.object(actions, "do_ocr_click", return_value=True) as ocr_click, \
+                patch.object(actions, "_is_echo_or_loop", return_value=False):
+            self.assertTrue(actions.parse_and_run("click where it says Submit"))
+            ocr_click.assert_called_with("submit")
+
+            self.assertTrue(actions.parse_and_run("Downloads par click karo"))
+            ocr_click.assert_called_with("downloads")
+
+            self.assertTrue(actions.parse_and_run("लॉगिन पर क्लिक करो"))
+            ocr_click.assert_called_with("लॉगिन")
+
+    def test_do_ocr_copy_logic(self):
+        with patch("win_ocr.grab_screen_and_ocr", return_value={"text": "Hello World Sample OCR"}), \
+                patch("pyperclip.copy") as p_copy, \
+                patch("speaker.say"):
+            self.assertTrue(actions.do_ocr_copy())
+            p_copy.assert_called_once_with("Hello World Sample OCR")
+
+    def test_do_ocr_click_logic(self):
+        with patch("win_ocr.find_text_on_screen", return_value={"x": 500, "y": 300, "matched": "Submit"}), \
+                patch("pyautogui.click") as p_click, \
+                patch("speaker.say"):
+            self.assertTrue(actions.do_ocr_click("Submit"))
+            p_click.assert_called_once_with(500, 300)
+
+
 if __name__ == "__main__":
     unittest.main()
