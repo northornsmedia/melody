@@ -25,6 +25,9 @@ python -m PyInstaller `
   --hidden-import pygetwindow `
   --hidden-import win32gui `
   --hidden-import win32con `
+  --hidden-import win32process `
+  --hidden-import win32com.client `
+  --hidden-import pyperclip `
   --hidden-import pyttsx3.drivers `
   --hidden-import pyttsx3.drivers.sapi5 `
   --exclude-module faster_whisper `
