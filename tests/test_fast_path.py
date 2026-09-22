@@ -7,17 +7,53 @@ import actions
 import brain
 
 
+_MODULE_PATCHERS = []
+
+
 def setUpModule():
-    # Strict hermetic barrier: block any live HTTP/network requests in unit tests.
-    def _blocked_urlopen(*args, **kwargs):
-        raise AssertionError("Hermetic test violation: live network call attempted via urllib.request.urlopen!")
-    setUpModule._patcher = patch("urllib.request.urlopen", side_effect=_blocked_urlopen)
-    setUpModule._patcher.start()
+    # Strict hermetic barrier: block any live network, process spawn, shell, TTS, and GUI automation in unit tests.
+    def _block(target_name):
+        def _guarded(*args, **kwargs):
+            raise AssertionError(f"Hermetic test violation: {target_name} attempted without mock in unit tests!")
+        return _guarded
+
+    # 1. Block live HTTP/network requests
+    _MODULE_PATCHERS.append(patch("urllib.request.urlopen", side_effect=_block("urllib.request.urlopen")))
+
+    # 2. Block process spawns and shell commands
+    _MODULE_PATCHERS.append(patch("subprocess.Popen", side_effect=_block("subprocess.Popen")))
+    _MODULE_PATCHERS.append(patch("subprocess.run", side_effect=_block("subprocess.run")))
+    _MODULE_PATCHERS.append(patch("subprocess.call", side_effect=_block("subprocess.call")))
+    _MODULE_PATCHERS.append(patch("os.system", side_effect=_block("os.system")))
+    _MODULE_PATCHERS.append(patch("os.startfile", side_effect=_block("os.startfile"), create=True))
+
+    # 3. Block text-to-speech audio synthesis (avoids audio device hang & pyttsx3 runAndWait thread)
+    _MODULE_PATCHERS.append(patch("speaker.say", side_effect=_block("speaker.say")))
+
+    # 4. Block browser automation / web navigation
+    _MODULE_PATCHERS.append(patch("webbrowser.open", side_effect=_block("webbrowser.open")))
+
+    # 5. Block pyautogui OS mouse and keyboard automation
+    pyautogui_methods = [
+        "click", "doubleClick", "tripleClick", "rightClick", "middleClick",
+        "mouseDown", "mouseUp", "moveTo", "move", "moveRel", "dragTo", "dragRel",
+        "press", "keyDown", "keyUp", "hotkey", "typewrite", "write", "scroll", "screenshot"
+    ]
+    for method in pyautogui_methods:
+        if hasattr(actions.pyautogui, method):
+            _MODULE_PATCHERS.append(patch.object(actions.pyautogui, method, side_effect=_block(f"pyautogui.{method}")))
+
+    for p in _MODULE_PATCHERS:
+        p.start()
 
 
 def tearDownModule():
-    if hasattr(setUpModule, "_patcher"):
-        setUpModule._patcher.stop()
+    for p in reversed(_MODULE_PATCHERS):
+        try:
+            p.stop()
+        except Exception:
+            pass
+    _MODULE_PATCHERS.clear()
 
 
 class AppResolutionTests(unittest.TestCase):
@@ -84,6 +120,7 @@ class FastIntentTests(unittest.TestCase):
 
     def test_misheard_play_command_opens_youtube_search(self):
         with patch.object(actions, "do_browser_go") as go, \
+                patch.object(actions.speaker, "say"), \
                 patch.object(actions, "_is_echo_or_loop", return_value=False):
             self.assertTrue(actions.parse_and_run("PUC boyfriend song"))
             self.assertIn("youtube.com/results?search_query=boyfriend+song", go.call_args.args[0])
@@ -110,6 +147,7 @@ class FastIntentTests(unittest.TestCase):
 
     def test_do_open_strips_leading_action_verbs(self):
         with patch.object(actions.speaker, "say"), \
+                patch.object(actions, "activate_app_window", return_value=False), \
                 patch.object(actions.os, "startfile") as startfile:
             actions.do_open("open slack")
             startfile.assert_called_once_with("slack:")
@@ -358,7 +396,8 @@ class BuildPhaseTests(unittest.TestCase):
             self.assertIsNone(actions.try_jev_router("any command"))
 
     def test_pending_question_expiry_and_cancel_words(self):
-        actions.ask_user("Which Chrome profile?", context="chrome_profile")
+        with patch.object(actions.speaker, "say"):
+            actions.ask_user("Which Chrome profile?", context="chrome_profile")
         self.assertEqual(actions._PENDING_CONTEXT, "chrome_profile")
 
         # Cancel word clears context
@@ -368,12 +407,15 @@ class BuildPhaseTests(unittest.TestCase):
             say_patch.assert_called_with("Cancelled.")
 
         # Stale context after 20s expires
-        actions.ask_user("Which Chrome profile?", context="chrome_profile")
+        with patch.object(actions.speaker, "say"):
+            actions.ask_user("Which Chrome profile?", context="chrome_profile")
         actions._PENDING_TIME = actions.time.time() - 25.0  # 25 seconds ago
         with patch.object(actions, "do_chrome_profile") as chrome_patch, \
+                patch.object(actions, "do_open") as open_patch, \
                 patch.object(actions, "_is_echo_or_loop", return_value=False):
             actions.parse_and_run("notepad")
             chrome_patch.assert_not_called()
+            open_patch.assert_called_once_with("notepad")
             self.assertIsNone(actions._PENDING_CONTEXT)
 
     def test_loop_guard_allows_rapid_repeats(self):
