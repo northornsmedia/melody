@@ -19,4 +19,5 @@ __pycache__/
 test_out.txt
 test_err.txt
 *.log
+scratch/
 

@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -1733,6 +1734,60 @@ class ClosedLoopVerificationTests(unittest.TestCase):
             self.assertFalse(res)
             mock_hotkey.assert_not_called()
             mock_say.assert_called_with("Could not focus Whatsapp.")
+
+    def test_long_task_grade_full_video_runs_in_worker_thread(self):
+        with patch("threading.Thread") as mock_thread:
+            mock_inst = mock_thread.return_value
+            res = actions.do_video_edit({"op": "grade_full_video", "look": "teal_orange"})
+            self.assertTrue(res)
+            mock_thread.assert_called_once()
+            self.assertEqual(mock_thread.call_args[1]["name"], "grade_full_video_worker")
+            mock_inst.start.assert_called_once()
+
+    def test_correction_staleness_window_prevents_stale_pairing(self):
+        # Setup session with command from 300 seconds ago
+        actions.SESSION.clear()
+        actions.SESSION.history.append({
+            "time": time.time() - 300.0,
+            "app": None,
+            "domain": None,
+            "query": None,
+            "contact": None,
+            "raw": "open chrome",
+        })
+        actions.SESSION.last_raw = "open chrome"
+
+        with patch("actions.speaker.say") as mock_say, \
+             patch("brain.record_correction") as mock_record, \
+             patch.object(actions, "do_open", return_value=True):
+            res = actions.parse_and_run("actually, open notepad")
+            self.assertTrue(res)
+            # Must NOT record correction for stale command (>120s)
+            mock_record.assert_not_called()
+            # Must NOT claim updated for next time
+            for call in mock_say.call_args_list:
+                self.assertNotIn("updated for next time", str(call))
+
+    def test_correction_no_plan_does_not_claim_updated(self):
+        actions.SESSION.clear()
+        actions.SESSION.history.append({
+            "time": time.time(),
+            "app": None,
+            "domain": None,
+            "query": None,
+            "contact": None,
+            "raw": "gibberish command",
+        })
+        actions.SESSION.last_raw = "gibberish command"
+
+        with patch("actions.speaker.say") as mock_say, \
+             patch("brain.get_cached_actions", return_value=None), \
+             patch("actions.resolve_app_name", return_value=None), \
+             patch("brain.record_correction") as mock_record:
+            res = actions.parse_and_run("no, I meant randomunmatchablexyz")
+            mock_record.assert_not_called()
+            for call in mock_say.call_args_list:
+                self.assertNotIn("updated for next time", str(call))
 
 
 if __name__ == "__main__":

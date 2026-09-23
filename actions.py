@@ -998,7 +998,16 @@ def do_video_edit(action: dict) -> bool:
             return video_editor.revert_grade(editor=editor)
         elif op in ("grade_full_video", "grade_full", "grade_timeline"):
             look = str(action.get("look", "teal_orange")).strip()
-            return video_editor.grade_full_video(look=look)
+            if action.get("sync"):
+                return video_editor.grade_full_video(look=look)
+            import threading
+            threading.Thread(
+                target=video_editor.grade_full_video,
+                kwargs={"look": look},
+                daemon=True,
+                name="grade_full_video_worker",
+            ).start()
+            return True
         elif op in ("stop_grading", "cancel_grading"):
             video_editor.cancel_full_video_grading()
             speaker.say("Stopping grading.")
@@ -3101,19 +3110,34 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         corr_target = brain.detect_correction_prefix(raw)
         if corr_target and getattr(SESSION, "last_raw", None):
             prev_raw = SESSION.last_raw
-            print(f"[melody] [correction] user corrected: {prev_raw!r} -> {corr_target!r}")
-            SESSION.last_raw = None
-            res = _parse_and_run_impl(corr_target, t0=t0)
-            corr_plan = brain.get_cached_actions(corr_target) or getattr(SESSION, "last_plan", None)
-            if not corr_plan:
-                target_app = resolve_app_name(corr_target) or resolve_app_name(corr_target.replace("open ", "").strip())
-                if target_app:
-                    corr_plan = [{"do": "open", "app": target_app}, {"do": "say", "text": f"Opening {target_app}."}]
-            if corr_plan:
-                brain.record_correction(prev_raw, corr_plan)
-            speaker.say("Understood, updated for next time.")
-            SESSION.update(raw=corr_target, plan=corr_plan)
-            return res
+            # Staleness window check (max 120 seconds)
+            is_stale = False
+            if SESSION.history:
+                last_hist = SESSION.history[-1]
+                if last_hist.get("raw") == prev_raw:
+                    elapsed = time.time() - last_hist.get("time", 0)
+                    if elapsed > 120.0:
+                        is_stale = True
+                        print(f"[melody] [correction] prior command {prev_raw!r} is stale ({elapsed:.1f}s > 120s); skipping pairing.")
+
+            if not is_stale:
+                print(f"[melody] [correction] user corrected: {prev_raw!r} -> {corr_target!r}")
+                SESSION.last_raw = None
+                res = _parse_and_run_impl(corr_target, t0=t0)
+                corr_plan = brain.get_cached_actions(corr_target) or getattr(SESSION, "last_plan", None)
+                if not corr_plan:
+                    target_app = resolve_app_name(corr_target) or resolve_app_name(corr_target.replace("open ", "").strip())
+                    if target_app:
+                        corr_plan = [{"do": "open", "app": target_app}, {"do": "say", "text": f"Opening {target_app}."}]
+                if corr_plan:
+                    brain.record_correction(prev_raw, corr_plan)
+                    speaker.say("Understood, updated for next time.")
+                SESSION.update(raw=corr_target, plan=corr_plan)
+                return _timed_return(res, "correction")
+            else:
+                SESSION.last_raw = None
+                res = _parse_and_run_impl(corr_target, t0=t0)
+                return _timed_return(res, "stale_correction")
     except Exception as e:
         print(f"[melody] correction error: {e}")
 

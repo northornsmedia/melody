@@ -578,7 +578,7 @@ def _grade_full_video_studio(look: str = "teal_orange", export: bool = True) -> 
                         if hasattr(proj, "StopRendering"):
                             proj.StopRendering()
                         break
-                    time.sleep(0.05)
+                    time.sleep(1.0)
                 exported_file = os.path.join(export_dir, f"{proj_name}_{look}.mov")
         except Exception as e:
             print(f"[video_editor] export queue error: {e}")
