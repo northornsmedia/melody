@@ -87,7 +87,10 @@ _HARD_FIXES = {
     "school": "scroll", "skull": "scroll", "stroll": "scroll",
     "score": "scroll",
     "puc": "play",
+    # app & entity mishearings
     "chorme": "chrome", "crom": "chrome",
+    "watshap": "whatsapp", "whatsap": "whatsapp",
+    "utube": "youtube",
     # key mishearings (after "press")
     "inner": "enter", "inter": "enter", "centre": "enter", "into": "enter", "antar": "enter",
     "tap": "tab", "top": "tab",
@@ -125,6 +128,14 @@ _MULTILINGUAL_APP_ALIASES = {
     "सेटिंग्स": "settings",
     "सेटिंग": "settings",
     "स्लैक": "slack",
+    "व्हाट्सएप": "whatsapp",
+    "व्हाट्सऐप": "whatsapp",
+    "वाट्सएप": "whatsapp",
+    "यूट्यूब": "youtube",
+    "अमन": "aman",
+    "whatsapp": "whatsapp",
+    "youtube": "youtube",
+    "aman": "aman",
 }
 
 
@@ -161,6 +172,15 @@ def fix_stt(raw: str) -> str:
     text = raw.strip().lower()
     if not text:
         return text
+
+    # Multi-word & phonetic entity normalizations
+    text = re.sub(r"\b(?:what['’]?s\s*app|what['’]?s\s+up|watshap|whatsap)\b", "whatsapp", text)
+    text = re.sub(r"\b(?:you\s*tube|u\s*tube|utube)\b", "youtube", text)
+
+    # Phonetic fix for contact "Aman" when preceded by chat/message keywords
+    text = re.sub(r"\b(?:chat\s+(?:with|of)|message|dm|call)\s+(?:a\s+man|amen)\b", lambda m: m.group(0).rsplit(" ", 1)[0].rsplit(" ", 1)[0] + " aman", text)
+    text = re.sub(r"\b(?:a\s+man|amen)'s\s+chat\b", "aman's chat", text)
+
     words = text.split()
     # 1) hard fixes on first word (verb)
     if words[0] in _HARD_FIXES and words[0] not in _KNOWN_VERBS:
@@ -310,7 +330,45 @@ _SYSTEM_SHORTCUTS = {
     "disk management": "diskmgmt.msc",
     "services": "services.msc",
     "event viewer": "eventvwr",
+    "whatsapp": "whatsapp:",
 }
+
+class _SessionContext:
+    def __init__(self):
+        self.last_app = None
+        self.last_domain = None
+        self.last_search_query = None
+        self.last_contact = None
+        self.last_media = None
+        self.history = []
+
+    def update(self, app=None, domain=None, query=None, contact=None, media=None):
+        if app: self.last_app = app.lower().strip()
+        if domain: self.last_domain = domain.lower().strip()
+        if query: self.last_search_query = query.strip()
+        if contact: self.last_contact = contact.strip()
+        if media: self.last_media = media.strip()
+        self.history.append({
+            "time": time.time(),
+            "app": self.last_app,
+            "domain": self.last_domain,
+            "query": self.last_search_query,
+            "contact": self.last_contact,
+        })
+        if len(self.history) > 20:
+            self.history.pop(0)
+
+    def clear(self):
+        self.last_app = None
+        self.last_domain = None
+        self.last_search_query = None
+        self.last_contact = None
+        self.last_media = None
+        self.history.clear()
+
+
+SESSION = _SessionContext()
+
 
 _WEB_DOMAINS = {
     "youtube": "https://youtube.com",
@@ -318,6 +376,7 @@ _WEB_DOMAINS = {
     "github": "https://github.com",
     "gmail": "https://mail.google.com",
     "chatgpt": "https://chatgpt.com",
+    "whatsapp": "https://web.whatsapp.com",
     "reddit": "https://reddit.com",
     "twitter": "https://twitter.com",
     "x": "https://x.com",
@@ -651,6 +710,7 @@ def do_slack_chat(person_name: str):
         return
     print(f"[melody] opening Slack chat with: {person}")
     speaker.say(f"Opening chat with {person} in Slack")
+    SESSION.update(app="slack", contact=person)
     # Bring Slack to foreground
     if not activate_app_window("slack"):
         target = APP_MAP.get("slack", "slack:")
@@ -670,6 +730,44 @@ def do_slack_chat(person_name: str):
     pyautogui.typewrite(person, interval=0.03)
     time.sleep(0.4)
     pyautogui.press("enter")
+
+
+def do_whatsapp_chat(person_name: str, message: str = None):
+    """Jump directly to a conversation in WhatsApp and optionally send a message."""
+    person = person_name.strip().rstrip("?!.,;").strip()
+    if not person:
+        print("[melody] specify who to chat with on WhatsApp.")
+        return
+    print(f"[melody] opening WhatsApp chat with: {person}")
+    speaker.say(f"Opening chat with {person} in WhatsApp")
+    SESSION.update(app="whatsapp", contact=person)
+    # Bring WhatsApp to foreground or launch
+    if not activate_app_window("whatsapp"):
+        target = APP_MAP.get("whatsapp", "whatsapp:")
+        try:
+            if target.endswith(":") or target.startswith("shell:"):
+                os.startfile(target)
+            else:
+                subprocess.Popen(f'start "" "{target}"', shell=True)
+        except Exception:
+            try:
+                subprocess.Popen("start whatsapp:", shell=True)
+            except Exception:
+                webbrowser.open("https://web.whatsapp.com")
+        time.sleep(1.2)
+        activate_app_window("whatsapp")
+    time.sleep(0.4)
+    # Open WhatsApp contact search (Ctrl+F)
+    pyautogui.hotkey("ctrl", "f")
+    time.sleep(0.35)
+    pyautogui.typewrite(person, interval=0.03)
+    time.sleep(0.4)
+    pyautogui.press("enter")
+    if message:
+        time.sleep(0.3)
+        do_type(message)
+        time.sleep(0.1)
+        pyautogui.press("enter")
 
 def do_close_window():
     fg_title = ""
@@ -1117,7 +1215,7 @@ def do_say(text: str):
 def is_compound_goal(text: str) -> bool:
     """Detect if a user utterance contains multiple steps/actions chained together."""
     t = text.lower()
-    if any(c in t for c in (" and then ", ", then ", " then ", " after that ", " followed by ", " and also ")):
+    if any(c in t for c in (" and then ", ", then ", " then ", " after that ", " followed by ", " and also ", " aur phir ", " aur ", " phir ")):
         return True
     if " and " in t:
         parts = t.split(" and ", 1)
@@ -1125,9 +1223,75 @@ def is_compound_goal(text: str) -> bool:
         second_words = second.split()
         if second_words and second_words[0] in _KNOWN_VERBS:
             return True
-        if re.search(r"\b(?:play|search|write|type|save|close|go\s+to|snap|take)\b", second):
+        if re.search(r"\b(?:play|search|write|type|save|close|go\s+to|snap|take|open|message|chat)\b", second):
             return True
     return False
+
+
+_IN_COMPOUND_DISPATCH = False
+
+
+def try_local_compound_dispatch(text: str, raw: str = None) -> bool:
+    """Attempt to split and execute compound commands locally before falling through to Gemini."""
+    global _IN_COMPOUND_DISPATCH
+    if _IN_COMPOUND_DISPATCH:
+        return False
+
+    t = text.strip()
+    if any(t.startswith(v) for v in ("type ", "write ", "dictate ", "enter ", "input ")):
+        return False
+
+    splitters = [" and then ", ", then ", " then ", " after that ", " followed by ", " and also ", " aur phir ", " aur ", " phir ", " and "]
+    parts = None
+    for sp in splitters:
+        if sp in t:
+            sub = t.split(sp, 1)
+            p1, p2 = sub[0].strip(), sub[1].strip()
+            if p1 and p2:
+                parts = (p1, p2)
+                break
+    if not parts:
+        return False
+
+    p1, p2 = parts
+    p2_words = p2.split()
+    if not p2_words:
+        return False
+
+    def _is_executable(sub):
+        if not sub:
+            return False
+        if resolve_app_name(sub):
+            return True
+        for v in _KNOWN_VERBS + ["open", "close", "play", "search", "switch", "copy", "paste", "save", "cut", "message", "chat", "whatsapp", "slack"]:
+            if sub.startswith(v + " ") or sub == v:
+                return True
+        for hv in ("kholo", "kholiye", "band karo", "hatao", "chalao", "bajao", "play karo", "bhejo", "karo", "khoj", "dhundo", "खोलो", "खोलिए", "बंद करो", "चलाओ", "बजाओ", "भेजो"):
+            if sub.endswith(" " + hv) or sub == hv:
+                return True
+        if "chat" in sub or "message" in sub or "whatsapp" in sub or "slack" in sub or "tab" in sub:
+            return True
+        if "video" in sub or "song" in sub or "ad" in sub:
+            return True
+        return False
+
+    if not (_is_executable(p1) and _is_executable(p2)):
+        return False
+
+    _IN_COMPOUND_DISPATCH = True
+    try:
+        print(f"[melody] [compound-local] executing: {p1!r} -> {p2!r}")
+        res1 = _parse_and_run_impl(p1)
+        if not res1:
+            return False
+        time.sleep(0.3)
+        res2 = _parse_and_run_impl(p2)
+        return bool(res2)
+    except Exception as e:
+        print(f"[melody] [compound-local] error: {e}")
+        return False
+    finally:
+        _IN_COMPOUND_DISPATCH = False
 
 
 def _configured_macros():
@@ -1447,6 +1611,73 @@ def do_browser_zoom(direction: str):
         print("[melody] browser: zoom reset (ctrl+0)")
         pyautogui.hotkey("ctrl", "0")
 
+
+def do_browser_switch_tab(tab_name: str) -> bool:
+    """Switch to a browser tab matching tab_name using Chrome/Edge Tab Search (Ctrl+Shift+A)."""
+    t = tab_name.strip()
+    if not t:
+        return False
+    print(f"[melody] [browser] switching to tab: {t}")
+    speaker.say(f"Switching to {t} tab")
+    SESSION.update(app="browser")
+    pyautogui.hotkey("ctrl", "shift", "a")
+    time.sleep(0.2)
+    pyautogui.typewrite(t, interval=0.02)
+    time.sleep(0.25)
+    pyautogui.press("enter")
+    return True
+
+
+def do_youtube_control(op: str) -> bool:
+    """Control YouTube media playback via native player hotkeys or smart UI click."""
+    op = op.strip().lower()
+    print(f"[melody] [youtube] control: {op}")
+    SESSION.update(app="browser", domain="youtube.com")
+    if op == "skip_ad":
+        clicked = False
+        try:
+            clicked = do_ocr_click("Skip") or do_ocr_click("Skip Ads")
+        except Exception:
+            pass
+        if not clicked:
+            pyautogui.press("tab")
+            time.sleep(0.05)
+            pyautogui.press("enter")
+        speaker.say("Skipping ad.")
+        return True
+    elif op in ("captions", "subtitles"):
+        pyautogui.press("c")
+        speaker.say("Toggled captions.")
+        return True
+    elif op in ("mute", "unmute"):
+        pyautogui.press("m")
+        speaker.say("Muted or unmuted.")
+        return True
+    elif op in ("play_pause", "toggle_play", "play", "pause"):
+        pyautogui.press("k")
+        return True
+    elif op in ("rewind", "back_10"):
+        pyautogui.press("j")
+        speaker.say("Rewound 10 seconds.")
+        return True
+    elif op in ("forward", "forward_10", "skip_10"):
+        pyautogui.press("l")
+        speaker.say("Forwarded 10 seconds.")
+        return True
+    elif op in ("speed_up", "faster"):
+        pyautogui.hotkey("shift", ".")
+        speaker.say("Speed increased.")
+        return True
+    elif op in ("slow_down", "slower"):
+        pyautogui.hotkey("shift", ",")
+        speaker.say("Speed decreased.")
+        return True
+    elif op in ("fullscreen", "full_screen"):
+        pyautogui.press("f")
+        speaker.say("Toggled fullscreen.")
+        return True
+    return False
+
 # ---------- LLM brain (Vercel AI Gateway) ----------
 
 def run_brain_actions(actions):
@@ -1496,6 +1727,12 @@ def run_brain_actions(actions):
                 do_kill(str(a.get("app", "")))
             elif do == "slack_chat":
                 do_slack_chat(str(a.get("person", "")))
+            elif do in ("whatsapp_chat", "whatsapp"):
+                do_whatsapp_chat(str(a.get("person", a.get("contact", ""))), a.get("message"))
+            elif do in ("youtube_control", "youtube"):
+                do_youtube_control(str(a.get("op", "")))
+            elif do in ("browser_switch_tab", "switch_tab"):
+                do_browser_switch_tab(str(a.get("tab", a.get("arg", ""))))
             elif do == "folder":
                 do_open_folder(str(a.get("name", "")))
             elif do == "chrome_profile":
@@ -1587,6 +1824,8 @@ def _run_brain_browser(a):
         do_browser_zoom("in")
     elif op == "zoom_out":
         do_browser_zoom("out")
+    elif op in ("switch_tab", "tab"):
+        do_browser_switch_tab(arg)
     else:
         raise ValueError(f"unknown browser op {op!r}")
 
@@ -1636,7 +1875,20 @@ def try_brain(raw):
         return False
     print("[melody] thinking...")
     active_win = get_active_window_title()
-    actions = brain.understand(raw.strip(), list(APP_MAP.keys()), active_window=active_win)
+    ctx_parts = []
+    if active_win and active_win.strip():
+        ctx_parts.append(f"Active Window: {active_win.strip()}")
+    if SESSION.last_app:
+        ctx_parts.append(f"Last App: {SESSION.last_app}")
+    if SESSION.last_domain:
+        ctx_parts.append(f"Last Site: {SESSION.last_domain}")
+    if SESSION.last_search_query:
+        ctx_parts.append(f"Last Search: {SESSION.last_search_query}")
+    if SESSION.last_contact:
+        ctx_parts.append(f"Last Contact: {SESSION.last_contact}")
+    ctx_str = " | ".join(ctx_parts)
+
+    actions = brain.understand(raw.strip(), list(APP_MAP.keys()), active_window=ctx_str)
     if not actions:
         return False
     if len(actions) == 1 and actions[0].get("do") == "unknown":
@@ -2054,6 +2306,28 @@ def try_fast_local_intent(text: str, raw: str = None):
         do_video_edit({"op": "stop_grading"})
         return True
 
+    # --------------------------------------------------------------------------
+    # BROWSER TAB SEARCH (Chrome/Edge Ctrl+Shift+A)
+    # --------------------------------------------------------------------------
+    m = re.match(r"^(?:please\s+)?(?:switch\s+to\s+|go\s+to\s+)(?:the\s+)?(.+?)\s+tab$", text, re.IGNORECASE)
+    if m:
+        tab_name = m.group(1).strip()
+        if tab_name and not any(tab_name.startswith(w) for w in ("next", "prev", "last", "new", "close")):
+            do_browser_switch_tab(tab_name)
+            return True
+
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(?:the\s+)?(.+?)\s+tab\s+(?:par\s+jao|kholo|switch\s*karo)$", text, re.IGNORECASE)
+    if m:
+        tab_name = m.group(1).strip()
+        do_browser_switch_tab(tab_name)
+        return True
+
+    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:द\s+)?(.+?)\s+टैब\s+(?:पर\s+जाओ|खोलो|स्विच\s*करो)$", text)
+    if m:
+        tab_name = m.group(1).strip()
+        do_browser_switch_tab(tab_name)
+        return True
+
     m = re.match(r"^(?:bring up|fire up|open up|pull up|show me)\s+(.+)$", text)
     if m:
         do_open(m.group(1))
@@ -2062,6 +2336,10 @@ def try_fast_local_intent(text: str, raw: str = None):
     m = re.match(r"^(?:switch(?: over)? to|go over to)\s+(.+)$", text)
     if m:
         app = m.group(1).strip()
+        if app.lower().endswith(" tab"):
+            tab_name = re.sub(r"\s+tab$", "", app, flags=re.IGNORECASE).strip()
+            do_browser_switch_tab(tab_name)
+            return True
         if not focus_app(app):
             do_open(app)
         return True
@@ -2090,11 +2368,202 @@ def try_fast_local_intent(text: str, raw: str = None):
             do_type(m.group(1).strip())
             return True
 
+    # --------------------------------------------------------------------------
+    # WHATSAPP CHAT AUTOMATION
+    # --------------------------------------------------------------------------
+    m = re.match(
+        r"^(?:please\s+)?(?:open\s+(?:the\s+)?(?:chat|chatbox|conversation)(?:\s+(?:with|of))?\s+|message\s+|chat\s+(?:with\s+)?)(.+?)(?:'s\s+chat)?\s+(?:in|on)\s+whatsapp(?:\s+(?:saying|with\s+message)\s+(.+))?$",
+        text,
+        re.IGNORECASE
+    )
+    if m:
+        person = m.group(1).strip().rstrip("'s").strip()
+        msg = m.group(2).strip() if m.group(2) else None
+        do_whatsapp_chat(person, message=msg)
+        return True
+
+    m = re.match(
+        r"^(?:please\s+)?(?:open\s+)?(.+?)'s\s+chat\s+(?:in|on)\s+whatsapp(?:\s+(?:saying|with\s+message)\s+(.+))?$",
+        text,
+        re.IGNORECASE
+    )
+    if m:
+        person = m.group(1).strip()
+        msg = m.group(2).strip() if m.group(2) else None
+        do_whatsapp_chat(person, message=msg)
+        return True
+
+    # Hinglish & Hindi WhatsApp
+    m = re.match(
+        r"^(?:kripya\s+|zara\s+)?whatsapp\s+(?:pe|par)\s+(.+?)\s+(?:ki\s+chat\s+kholo|ko\s+message\s+(?:bhejo|karo))(?:\s+(?:saying|likho)\s+(.+))?$",
+        text,
+        re.IGNORECASE
+    )
+    if m:
+        person = m.group(1).strip()
+        msg = m.group(2).strip() if m.group(2) else None
+        do_whatsapp_chat(person, message=msg)
+        return True
+
+    m = re.match(
+        r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?व्हाट्सएप\s+पर\s+(.+?)\s+(?:की\s+चैट\s+खोलो|को\s+मैसेज\s+(?:भेजो|करो))(?:\s+लिखो\s+(.+))?$",
+        text,
+    )
+    if m:
+        person = m.group(1).strip()
+        msg = m.group(2).strip() if m.group(2) else None
+        do_whatsapp_chat(person, message=msg)
+        return True
+
+    m = re.match(
+        r"^whatsapp\s+(?:chat\s+(?:with|of)?\s+|message\s+)?(.+?)(?:\s+(?:saying|with\s+message)\s+(.+))?$",
+        text,
+        re.IGNORECASE
+    )
+    if m and not any(m.group(1).strip().startswith(p) for p in ("pe ", "par ", "ki ", "ko ", "web", "kholo", "open", "chalu karo")):
+        person = m.group(1).strip()
+        msg = m.group(2).strip() if m.group(2) else None
+        do_whatsapp_chat(person, message=msg)
+        return True
+
+    # --------------------------------------------------------------------------
+    # YOUTUBE & IN-PLAYER MEDIA CONTROLS
+    # --------------------------------------------------------------------------
+    if re.match(r"^(?:please\s+)?(?:skip\s+(?:the\s+|this\s+)?ad|ad\s+skip)$", text, re.IGNORECASE) or \
+       re.match(r"^(?:kripya\s+|zara\s+)?(?:ad\s+skip\s*karo|add?\s+hatao)$", text, re.IGNORECASE) or \
+       re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:ऐड\s+स्किप\s*करो|ऐड\s+हटाओ|विज्ञापन\s+हटाओ)$", text):
+        do_youtube_control("skip_ad")
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:turn\s+on\s+|enable\s+|toggle\s+)?(?:subtitles|captions)$", text, re.IGNORECASE) or \
+       re.match(r"^(?:kripya\s+|zara\s+)?(?:subtitles|captions)\s+(?:on|chalu|toggle)\s*karo$", text, re.IGNORECASE) or \
+       re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:सबटाइटल्स|कैप्शन)\s+(?:ऑन|चालू)\s*करो$", text):
+        do_youtube_control("captions")
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:speed\s+up(?:\s+video)?|faster\s+video|play\s+faster)$", text, re.IGNORECASE) or \
+       re.match(r"^(?:kripya\s+|zara\s+)?(?:speed\s+badhao|tez\s*chalao)$", text, re.IGNORECASE) or \
+       re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:स्पीड\s+बढ़ाओ|तेज़\s+चलाओ)$", text):
+        do_youtube_control("speed_up")
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:slow\s+down(?:\s+video)?|slower\s+video|play\s+slower)$", text, re.IGNORECASE) or \
+       re.match(r"^(?:kripya\s+|zara\s+)?(?:speed\s+kam\s*karo|dheere\s*chalao)$", text, re.IGNORECASE) or \
+       re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:स्पीड\s+कम\s*करो|धीरे\s+चलाओ)$", text):
+        do_youtube_control("slow_down")
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:rewind|go\s+back|skip\s+back)(?:\s+10\s+seconds?)?$", text, re.IGNORECASE) or \
+       re.match(r"^(?:kripya\s+|zara\s+)?(?:10\s+second\s+peeche\s*karo|peeche\s*karo)$", text, re.IGNORECASE) or \
+       re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:10\s+सेकंड\s+पीछे\s*करो|पीछे\s*करो)$", text):
+        do_youtube_control("rewind")
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:forward|fast\s+forward|skip\s+ahead)(?:\s+10\s+seconds?)?$", text, re.IGNORECASE) or \
+       re.match(r"^(?:kripya\s+|zara\s+)?(?:10\s+second\s+aage\s*karo|aage\s*karo)$", text, re.IGNORECASE) or \
+       re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:10\s+सेकंड\s+आगे\s*करो|आगे\s*करो)$", text):
+        do_youtube_control("forward")
+        return True
+
+
+    # --------------------------------------------------------------------------
+    # CROSS-APP DATA PIPELINES
+    # --------------------------------------------------------------------------
+    m_pipe_paste = re.match(
+        r"^(?:please\s+)?(?:copy\s+(?:this\s+|that\s+|text\s+)?and\s+paste\s+(?:it\s+)?(?:in|into|on)\s+(.+))$",
+        text,
+        re.IGNORECASE
+    )
+    if m_pipe_paste:
+        dest_app = m_pipe_paste.group(1).strip()
+        do_clipboard("copy")
+        time.sleep(0.1)
+        resolved = resolve_app_name(dest_app, fuzzy=True) or dest_app
+        do_open(resolved)
+        do_wait_window(resolved, timeout=2.0)
+        time.sleep(0.2)
+        do_clipboard("paste")
+        speaker.say(f"Copied and pasted into {dest_app}.")
+        return True
+
+    m_pipe_search = re.match(
+        r"^(?:please\s+)?(?:copy\s+(?:this\s+|that\s+|text\s+)?and\s+search\s+(?:it\s+)?(?:on|in)\s+(google|youtube|bing|web))$",
+        text,
+        re.IGNORECASE
+    )
+    if m_pipe_search:
+        engine = m_pipe_search.group(1).strip().lower()
+        do_clipboard("copy")
+        time.sleep(0.1)
+        copied_text = pyperclip.paste()
+        if copied_text:
+            if engine == "youtube":
+                q = urllib.parse.quote_plus(copied_text)
+                do_browser_go(f"https://www.youtube.com/results?search_query={q}")
+            else:
+                do_browser_search(copied_text)
+            speaker.say(f"Searching for copied text on {engine}.")
+            return True
+
+    # --------------------------------------------------------------------------
+    # RELATIVE / ORDINAL SELECTION ON SCREEN & YOUTUBE / SEARCH
+    # --------------------------------------------------------------------------
+    m = re.match(
+        r"^(?:please\s+)?(?:click|open|play)\s+(?:on\s+)?(?:the\s+)?"
+        r"(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|top|latest|last)"
+        r"(?:\s+(?:one|video|song|track|search\s+result|result|item|link))?"
+        r"(?:\s+(?:on|in|from|showing\s+on)\s+(?:youtube|google|the\s+screen|screen|the\s+page|browser))?$",
+        text,
+        re.IGNORECASE,
+    )
+    if m:
+        ordinal = m.group(1).lower()
+        if "google" in text.lower() or "search" in text.lower():
+            target = f"the {ordinal} search result on screen"
+        else:
+            target = f"the {ordinal} video card or thumbnail on screen"
+        if do_gemini_screen_click(target):
+            return True
+
+    m = re.match(r"^(?:please\s+)?(?:click\s+with\s+gemini|gemini\s+click)\s+(.+)$", text, re.IGNORECASE)
+    if m:
+        if do_gemini_screen_click(m.group(1).strip()):
+            return True
+
+    m = re.match(
+        r"^(?:kripya\s+|zara\s+)?(?:youtube\s+par\s+|screen\s+par\s+)?"
+        r"(pehla|dusra|teesra|chautha|panchwa|first|second|third|2nd|1st|3rd)"
+        r"(?:\s+(?:video|song|result|gaana|one))?"
+        r"\s+(?:chalao|kholo|play\s*karo|click\s*karo)"
+        r"(?:\s+youtube\s+par)?$",
+        text,
+        re.IGNORECASE,
+    )
+    if m:
+        ordinal = m.group(1).lower()
+        target = f"{ordinal} video"
+        if do_gemini_screen_click(target):
+            return True
+
+    m = re.match(
+        r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:यूट्यूब\s+पर\s+|स्क्रीन\s+पर\s+)?"
+        r"(पहला|दूसरा|तीसरा|चौथा|पांचवां)"
+        r"(?:\s+(?:वीडियो|गाना|सॉन्ग|रिज़ल्ट|रिजल्ट))?"
+        r"\s+(?:चलाओ|खोलो|प्ले\s*करो|क्लिक\s*करो)"
+        r"(?:\s+यूट्यूब\s+पर)?$",
+        text,
+    )
+    if m:
+        ordinal = m.group(1)
+        target = f"{ordinal} video"
+        if do_gemini_screen_click(target):
+            return True
+
     # Hinglish app launch / open: "chrome kholo", "notepad open karo", "calculator chalu karo"
     m = re.match(r"^(?:kripya\s+|zara\s+)?(.*?)\s+(?:kholo|open\s*karo|chalu\s*karo)$", text, re.IGNORECASE)
     if m:
         target = m.group(1).strip()
-        if target:
+        if target and not any(k in target.lower() for k in ("chat", "whatsapp", "video", "tab", "song", "result")):
             resolved = resolve_app_name(target) or resolve_app_name(target, fuzzy=True) or target
             do_open(resolved)
             return True
@@ -2164,7 +2633,7 @@ def try_fast_local_intent(text: str, raw: str = None):
     m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(.*?)\s*(?:खोलो|खोलिए|चालू\s*करो)$", text)
     if m:
         target = m.group(1).strip()
-        if target:
+        if target and not any(k in target.lower() for k in ("chat", "whatsapp", "video", "tab", "song", "result")):
             resolved = resolve_app_name(target) or resolve_app_name(target, fuzzy=True) or target
             do_open(resolved)
             return True
@@ -2195,33 +2664,6 @@ def try_fast_local_intent(text: str, raw: str = None):
     if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:स्क्रीन\s+(?:का\s+)?टेक्स्ट\s+कॉपी\s*करो|स्क्रीन\s+पढ़ो|स्क्रीन\s+का\s+टेक्स्ट\s+निकालो)$", text):
         do_ocr_copy()
         return True
-
-    # Visual Click via Gemini: "click the second video on screen", "open the second video", "click the [N] video"
-    m = re.match(r"^(?:please\s+)?(?:click|open|play)\s+(?:on\s+)?(?:the\s+)?(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last)\s+video(?:\s+(?:on|showing\s+on)\s+(?:the\s+)?screen)?$", text, re.IGNORECASE)
-    if m:
-        ordinal = m.group(1).lower()
-        target = f"the {ordinal} video card or thumbnail on screen"
-        if do_gemini_screen_click(target):
-            return True
-
-    m = re.match(r"^(?:please\s+)?(?:click\s+with\s+gemini|gemini\s+click)\s+(.+)$", text, re.IGNORECASE)
-    if m:
-        if do_gemini_screen_click(m.group(1).strip()):
-            return True
-
-    m = re.match(r"^(?:kripya\s+|zara\s+)?(?:screen\s+par\s+)?(pehla|dusra|teesra|chautha|first|second|third)\s+video\s+(?:chalao|kholo|play\s*karo|click\s*karo)$", text, re.IGNORECASE)
-    if m:
-        ordinal = m.group(1).lower()
-        target = f"{ordinal} video"
-        if do_gemini_screen_click(target):
-            return True
-
-    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:स्क्रीन\s+पर\s+)?(पहला|दूसरा|तीसरा|चौथा)\s+वीडियो\s+(?:चलाओ|खोलो|क्लिक\s*करो)$", text)
-    if m:
-        ordinal = m.group(1)
-        target = f"{ordinal} video"
-        if do_gemini_screen_click(target):
-            return True
 
     # OCR Screen click: "click where it says [word]", "click on [word]", "[word] par click karo"
     m = re.match(r"^(?:please\s+)?(?:click\s+(?:on\s+)?(?:where\s+it\s+says\s+|the\s+text\s+|button\s+)?)(.+)$", text, re.IGNORECASE)
@@ -2487,6 +2929,8 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     # Multi-step compound goal -> decompose and execute autonomously via Gemini 2.5 Flash Agent
     # (e.g. "open spotify, search for the weeknd, and play", "open notepad and write a note")
     if is_compound_goal(text):
+        if try_local_compound_dispatch(text, raw):
+            return _timed_return(True, "compound-local")
         t_brain = time.perf_counter()
         if try_brain(raw):
             return _timed_return(True, "brain", t_brain)

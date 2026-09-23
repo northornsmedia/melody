@@ -33,7 +33,7 @@ MAX_CACHE_ENTRIES = 500
 _CACHEABLE_ACTIONS = {
     "open", "type", "press", "shell", "file_write", "file_read", "clipboard",
     "system", "click", "move", "moveto", "scroll", "browser", "window", "power",
-    "kill", "slack_chat", "folder", "chrome_profile", "wait", "wait_window", "say",
+    "kill", "slack_chat", "whatsapp_chat", "youtube_control", "browser_switch_tab", "folder", "chrome_profile", "wait", "wait_window", "say",
     "ocr", "gemini_vision", "vision",
 }
 _CACHE_LOCK = threading.Lock()
@@ -203,12 +203,14 @@ Allowed actions:
 - {"do":"move","direction":"up|down|left|right","pixels":100}
 - {"do":"moveto","where":"center|<x> <y>|top left|..."}
 - {"do":"scroll","direction":"up|down"}
-- {"do":"browser","op":"new_tab|close_tab|reopen_tab|next_tab|prev_tab|refresh|back|forward|address|zoom_in|zoom_out|go|search|find","arg":"<url or query if needed>"}
+- {"do":"browser","op":"new_tab|close_tab|reopen_tab|next_tab|prev_tab|refresh|back|forward|address|zoom_in|zoom_out|go|search|find|switch_tab","arg":"<url, tab keyword, or query if needed>"}
 - {"do":"window","op":"close|minimize|maximize|switch|snap_left|snap_right|restore","app":"<optional app to switch to>"}
 - {"do":"system","op":"vol_up|vol_down|mute|play_pause|next_track|prev_track|screenshot|lock"}
 - {"do":"power","op":"lock|sleep|shutdown|restart|signout|abort"} — ONLY when explicitly requested
 - {"do":"kill","app":"<app name>"} — close/quit an app (e.g. "chrome", "notepad", "slack", "spotify")
 - {"do":"slack_chat","person":"<person or channel name>"} — open a direct message or channel in Slack
+- {"do":"whatsapp_chat","person":"<person or group name>","message":"<optional message to write and send>"} — open a chat or send a message on WhatsApp
+- {"do":"youtube_control","op":"skip_ad|captions|mute|play_pause|rewind|forward|speed_up|slow_down|fullscreen"} — direct YouTube playback control
 - {"do":"folder","name":"downloads|documents|desktop|pictures|music|videos|home"}
 - {"do":"chrome_profile","profile":"first|second|third|fourth|<name>"} — select/click Chrome user profile ({chrome_summary})
 - {"do":"excel","op":"set_table|set_cells|formula|save|new","table":[["Header1","Header2"],["Val1",100]],"start_cell":"A1","cells":{"A1":"Text","B1":500},"formula":"=SUM(B2:B10)","target_cell":"B11","path":"<filename.xlsx>"} — direct Microsoft Excel automation! Directly creates tables, fills cells, writes formulas, formats headers, and saves spreadsheets.
@@ -217,13 +219,22 @@ Allowed actions:
 - {"do":"wait_window","title":"<app or window keyword>","timeout":2.5} — wait until target window appears and is focused before typing/pressing keys
 - {"do":"ocr","engine":"local|gemini","op":"copy|click","target":"<text to click or empty for copy>"} — screen OCR! "copy" extracts visible text to clipboard, "click" finds target text on screen and clicks it.
 - {"do":"gemini_vision","prompt":"<question or request about screen>","op":"ocr|qa|click","target":"<optional target>"} — multimodal visual AI! Directly analyzes the computer screen with Gemini 2.5 Flash to answer questions, explain errors, transcribe complex layouts, or locate visual elements like "second video on YouTube".
-- {"do":"say","text":"<short confirmation summary>"} — ALWAYS speak a natural, friendly voice summary back to the user when completing actions (e.g. "Switching to Chrome.", "Opening chat with Aman Mishra in Slack.", "Created expense table in Excel.")
+- {"do":"say","text":"<short confirmation summary>"} — ALWAYS speak a natural, friendly voice summary back to the user when completing actions (e.g. "Switching to Chrome.", "Opening chat with Aman in WhatsApp.", "Created expense table in Excel.")
 - {"do":"ask","question":"<question text>","context":"chrome_profile|<other>"} — when user command is ambiguous, ask the user back to clarify and remember the context!
 - {"do":"answer","text":"<conversational reply>"} — when the user asks a question, chats, greets you ("how are you", "who is...", "what is the weather"), or wants information. Answer conversationally, concisely, and helpfully (1-2 sentences).
 - {"do":"unknown"} — request is impossible or unclear.
 
 Rules:
 - ALWAYS TALK BACK TO THE USER: Include a {"do":"say","text":"..."} confirmation with action plans so the user hears what was done, or an {"do":"answer","text":"..."} for chat and questions!
+- WHATSAPP CHATS: "open chat of <person> in whatsapp", "open <person>'s chat in whatsapp", "message <person> on whatsapp", "whatsapp <person>" ->
+  [{"do":"whatsapp_chat","person":"<person>"}, {"do":"say","text":"Opening chat with <person> in WhatsApp."}]
+  With message: "message <person> on whatsapp saying <msg>" ->
+  [{"do":"whatsapp_chat","person":"<person>","message":"<msg>"}, {"do":"say","text":"Sent message to <person> on WhatsApp."}]
+- YOUTUBE CONTROLS: "skip ad", "skip the ad" -> [{"do":"youtube_control","op":"skip_ad"}, {"do":"say","text":"Skipped ad."}]
+  "turn on captions" / "subtitles" -> [{"do":"youtube_control","op":"captions"}, {"do":"say","text":"Toggled captions."}]
+  "speed up video" -> [{"do":"youtube_control","op":"speed_up"}, {"do":"say","text":"Speed increased."}]
+- BROWSER TABS: "switch to <tab> tab", "go to <tab> tab" ->
+  [{"do":"browser","op":"switch_tab","arg":"<tab>"}, {"do":"say","text":"Switching to <tab> tab."}]
 - EXCEL SPREADSHEETS:
   * "open excel and create a table of expenses with Rent 1200, Groceries 400, Utilities 150 and sum them" ->
     [{"do":"open","app":"excel"},{"do":"wait","seconds":0.5},{"do":"excel","op":"set_table","start_cell":"A1","table":[["Expense","Cost"],["Rent",1200],["Groceries",400],["Utilities",150],["Total","=SUM(B2:B4)"]]},{"do":"say","text":"Created expense table in Excel with total sum calculated."}]
@@ -246,6 +257,8 @@ Rules:
 - AUTONOMOUS MULTI-STEP GOALS: Split compound commands into an end-to-end ordered sequence with window waits and a final "say" confirmation:
   * "open notepad, write [note], and save" ->
     [{"do":"open","app":"notepad"}, {"do":"wait_window","title":"notepad","timeout":2.0}, {"do":"type","text":"[note]"}, {"do":"press","keys":"ctrl+s"}, {"do":"say","text":"Wrote notes in Notepad and saved."}]
+  * "open chrome and open aman's chat in whatsapp" ->
+    [{"do":"open","app":"chrome"},{"do":"wait_window","title":"chrome","timeout":1.5},{"do":"whatsapp_chat","person":"Aman"},{"do":"say","text":"Opened Chrome and chat with Aman in WhatsApp."}]
   * "open chrome, choose profile aman, and go to [website]" ->
     [{"do":"chrome_profile","profile":"first"}, {"do":"wait_window","title":"chrome","timeout":2.0}, {"do":"browser","op":"go","arg":"[website]"}, {"do":"say","text":"Opened Chrome with Aman profile and went to [website]."}]
   * "open terminal and run [command]" ->
@@ -574,9 +587,14 @@ def gemini_screen_locate(query: str, timeout: int = 25, image=None) -> Optional[
         scale_x = 1.0
         scale_y = 1.0
 
+    domain_hint = ""
+    q_lower = query.lower()
+    if any(k in q_lower for k in ("video", "youtube", "result", "song", "thumbnail")):
+        domain_hint = " If looking for video search results or search links, focus strictly on the main organic video/link cards or thumbnails, ignoring top advertisement banners, sponsored products, and recommendation Shorts reels."
+
     prompt = (
         f"Look at this screenshot of the computer screen ({send_w}x{send_h} resolution). "
-        f"Locate the UI element to click: '{query}'. "
+        f"Locate the UI element to click: '{query}'.{domain_hint} "
         "Detect its 2D bounding box [ymin, xmin, ymax, xmax] on a normalized scale from 0 to 1000 (where 0 is top/left and 1000 is bottom/right). "
         "Respond ONLY with a JSON object in this format:\n"
         "```json\n"

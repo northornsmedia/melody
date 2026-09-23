@@ -1159,6 +1159,221 @@ class VideoEditorTests(unittest.TestCase):
             mock_color.assert_called_once_with({"do": "color_grade", "look": "hollywood_kodak2383"})
 
 
+class SmartAssistantTests(unittest.TestCase):
+    """Hermetic unit test suite verifying solutions for all 8 real-world voice problems."""
+
+    def setUp(self):
+        actions.SESSION.clear()
+
+    def test_problem_1_compound_dual_app_dispatch(self):
+        """Problem 1: App + Workflow compound commands (e.g. 'open chrome and open Aman's chat in WhatsApp')."""
+        with patch.object(actions, "do_open", return_value=True) as mock_open, \
+                patch.object(actions, "do_whatsapp_chat", return_value=True) as mock_wa, \
+                patch.object(actions, "_parse_and_run_impl", wraps=actions._parse_and_run_impl):
+            
+            # English compound
+            self.assertTrue(actions.is_compound_goal("open chrome and open aman's chat in whatsapp"))
+            res = actions.try_local_compound_dispatch("open chrome and open aman's chat in whatsapp")
+            self.assertTrue(res)
+            mock_open.assert_called_with("chrome")
+            mock_wa.assert_called_with("aman", message=None)
+
+            # Hinglish compound with 'aur'
+            mock_open.reset_mock()
+            mock_wa.reset_mock()
+            self.assertTrue(actions.is_compound_goal("chrome kholo aur whatsapp pe aman ki chat kholo"))
+            res2 = actions.try_local_compound_dispatch("chrome kholo aur whatsapp pe aman ki chat kholo")
+            self.assertTrue(res2)
+            mock_open.assert_called_with("chrome")
+            mock_wa.assert_called_with("aman", message=None)
+
+    def test_problem_2_ordinal_video_and_search_selection(self):
+        """Problem 2: Ordinal selection with prepositions on YouTube, Google, and screen."""
+        with patch.object(actions, "do_gemini_screen_click", return_value=True) as mock_click:
+            # English with 'on YouTube'
+            self.assertTrue(actions.try_fast_local_intent("open 2nd video on YouTube"))
+            mock_click.assert_called_with("the 2nd video card or thumbnail on screen")
+
+            self.assertTrue(actions.try_fast_local_intent("play second video on youtube"))
+            self.assertTrue(actions.try_fast_local_intent("click 1st search result on google"))
+            self.assertTrue(actions.try_fast_local_intent("open the top result"))
+            self.assertTrue(actions.try_fast_local_intent("open the second one"))
+
+            # Hinglish
+            self.assertTrue(actions.try_fast_local_intent("dusra video chalao"))
+            mock_click.assert_called_with("dusra video")
+
+            self.assertTrue(actions.try_fast_local_intent("2nd video play karo youtube par"))
+
+            # Devanagari
+            self.assertTrue(actions.try_fast_local_intent("दूसरा वीडियो चलाओ"))
+            mock_click.assert_called_with("दूसरा video")
+
+            self.assertTrue(actions.try_fast_local_intent("पहला गाना चलाओ यूट्यूब पर"))
+
+    def test_problem_3_whatsapp_chat_automation(self):
+        """Problem 3: Native WhatsApp chat jumping, contact search, and message drafting."""
+        with patch("actions.activate_app_window", return_value=True), \
+                patch("pyautogui.hotkey") as mock_hotkey, \
+                patch("pyautogui.typewrite") as mock_type, \
+                patch("pyautogui.press") as mock_press, \
+                patch("speaker.say"):
+
+            # Calling do_whatsapp_chat
+            actions.do_whatsapp_chat("Aman Mishra", message="Hello from Melody")
+            mock_hotkey.assert_any_call("ctrl", "f")
+            mock_type.assert_any_call("Aman Mishra", interval=0.03)
+            mock_press.assert_any_call("enter")
+            self.assertEqual(actions.SESSION.last_contact, "Aman Mishra")
+            self.assertEqual(actions.SESSION.last_app, "whatsapp")
+
+        # Fast voice routing
+        with patch.object(actions, "do_whatsapp_chat") as mock_wa:
+            self.assertTrue(actions.try_fast_local_intent("open chat Aman in whatsapp"))
+            mock_wa.assert_called_with("Aman", message=None)
+
+            self.assertTrue(actions.try_fast_local_intent("open Aman's chat in whatsapp"))
+            mock_wa.assert_called_with("Aman", message=None)
+
+            self.assertTrue(actions.try_fast_local_intent("message Aman on whatsapp saying I will be late"))
+            mock_wa.assert_called_with("Aman", message="I will be late")
+
+            # Hinglish & Devanagari
+            self.assertTrue(actions.try_fast_local_intent("whatsapp pe aman ki chat kholo"))
+            mock_wa.assert_called_with("aman", message=None)
+
+            self.assertTrue(actions.try_fast_local_intent("व्हाट्सएप पर अमन की चैट खोलो"))
+            mock_wa.assert_called_with("अमन", message=None)
+
+    def test_problem_4_youtube_player_hotkeys(self):
+        """Problem 4: In-player YouTube media controls (skip ad, captions, speed, scrubbing)."""
+        with patch("pyautogui.press") as mock_press, \
+                patch("pyautogui.hotkey") as mock_hotkey, \
+                patch("speaker.say"):
+
+            # skip ad via OCR or Tab+Enter
+            with patch.object(actions, "do_ocr_click", return_value=True):
+                self.assertTrue(actions.do_youtube_control("skip_ad"))
+
+            with patch.object(actions, "do_ocr_click", return_value=False):
+                self.assertTrue(actions.do_youtube_control("skip_ad"))
+                mock_press.assert_any_call("tab")
+                mock_press.assert_any_call("enter")
+
+            # Captions 'c'
+            actions.do_youtube_control("captions")
+            mock_press.assert_called_with("c")
+
+            # Speed up 'Shift+.'
+            actions.do_youtube_control("speed_up")
+            mock_hotkey.assert_called_with("shift", ".")
+
+            # Rewind 'j'
+            actions.do_youtube_control("rewind")
+            mock_press.assert_called_with("j")
+
+        # Voice routing
+        with patch.object(actions, "do_youtube_control") as mock_yt:
+            self.assertTrue(actions.try_fast_local_intent("skip the ad"))
+            mock_yt.assert_called_with("skip_ad")
+
+            self.assertTrue(actions.try_fast_local_intent("ad skip karo"))
+            mock_yt.assert_called_with("skip_ad")
+
+            self.assertTrue(actions.try_fast_local_intent("ऐड स्किप करो"))
+            mock_yt.assert_called_with("skip_ad")
+
+            self.assertTrue(actions.try_fast_local_intent("turn on captions"))
+            mock_yt.assert_called_with("captions")
+
+            self.assertTrue(actions.try_fast_local_intent("speed up video"))
+            mock_yt.assert_called_with("speed_up")
+
+            self.assertTrue(actions.try_fast_local_intent("rewind 10 seconds"))
+            mock_yt.assert_called_with("rewind")
+
+    def test_problem_5_cross_app_pipelines(self):
+        """Problem 5: Cross-app pipelines ('copy from X and paste into Y')."""
+        with patch.object(actions, "do_clipboard") as mock_clip, \
+                patch.object(actions, "do_open") as mock_open, \
+                patch.object(actions, "do_wait_window", return_value=True), \
+                patch("speaker.say"):
+
+            self.assertTrue(actions.try_fast_local_intent("copy this and paste it in notepad"))
+            mock_clip.assert_any_call("copy")
+            mock_open.assert_called_with("notepad")
+            mock_clip.assert_any_call("paste")
+
+        with patch.object(actions, "do_clipboard") as mock_clip, \
+                patch.object(actions, "do_browser_search") as mock_search, \
+                patch("pyperclip.paste", return_value="12345678"), \
+                patch("speaker.say"):
+
+            self.assertTrue(actions.try_fast_local_intent("copy this and search on google"))
+            mock_clip.assert_called_with("copy")
+            mock_search.assert_called_with("12345678")
+
+    def test_problem_6_session_context_tracking(self):
+        """Problem 6: SessionContext tracking across calls for multi-turn pronoun resolution."""
+        actions.SESSION.update(app="chrome", domain="youtube.com", query="lofi hip hop", contact="Aman")
+        self.assertEqual(actions.SESSION.last_app, "chrome")
+        self.assertEqual(actions.SESSION.last_domain, "youtube.com")
+        self.assertEqual(actions.SESSION.last_search_query, "lofi hip hop")
+        self.assertEqual(actions.SESSION.last_contact, "Aman")
+
+        # Verify that try_brain builds context string from SESSION
+        with patch("brain.is_configured", return_value=True), \
+                patch("actions.get_active_window_title", return_value="Google Chrome"), \
+                patch("brain.understand", return_value=[{"do": "say", "text": "OK"}]) as mock_und, \
+                patch("speaker.say"):
+            actions.try_brain("open it")
+            ctx_arg = mock_und.call_args[1].get("active_window")
+            self.assertIn("Active Window: Google Chrome", ctx_arg)
+            self.assertIn("Last App: chrome", ctx_arg)
+            self.assertIn("Last Site: youtube.com", ctx_arg)
+            self.assertIn("Last Contact: Aman", ctx_arg)
+
+    def test_problem_7_browser_tab_search(self):
+        """Problem 7: Chrome/Edge Tab Search navigation via Ctrl+Shift+A."""
+        with patch("pyautogui.hotkey") as mock_hotkey, \
+                patch("pyautogui.typewrite") as mock_type, \
+                patch("pyautogui.press") as mock_press, \
+                patch("speaker.say"):
+
+            actions.do_browser_switch_tab("YouTube")
+            mock_hotkey.assert_called_with("ctrl", "shift", "a")
+            mock_type.assert_called_with("YouTube", interval=0.02)
+            mock_press.assert_called_with("enter")
+
+        # Voice routing
+        with patch.object(actions, "do_browser_switch_tab") as mock_tab:
+            self.assertTrue(actions.try_fast_local_intent("switch to YouTube tab"))
+            mock_tab.assert_called_with("YouTube")
+
+            self.assertTrue(actions.try_fast_local_intent("go to github tab"))
+            mock_tab.assert_called_with("github")
+
+            self.assertTrue(actions.try_fast_local_intent("youtube tab par jao"))
+            mock_tab.assert_called_with("youtube")
+
+            self.assertTrue(actions.try_fast_local_intent("यूट्यूब टैब पर जाओ"))
+            mock_tab.assert_called_with("यूट्यूब")
+
+    def test_problem_8_stt_phonetic_normalization(self):
+        """Problem 8: STT mishearings ('what's up' -> 'whatsapp', 'a man' -> 'aman')."""
+        self.assertEqual(actions.fix_stt("open what's up"), "open whatsapp")
+        self.assertEqual(actions.fix_stt("open whats app"), "open whatsapp")
+        self.assertEqual(actions.fix_stt("play on you tube"), "play on youtube")
+        self.assertEqual(actions.fix_stt("open a man's chat in whatsapp"), "open aman's chat in whatsapp")
+        self.assertEqual(actions.fix_stt("message a man on whatsapp"), "message aman on whatsapp")
+
+        # Multilingual alias resolution
+        self.assertEqual(actions.resolve_app_name("व्हाट्सएप"), "whatsapp")
+        self.assertEqual(actions.resolve_app_name("यूट्यूब"), "youtube")
+        self.assertEqual(actions.resolve_app_name("अमन"), "aman")
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
