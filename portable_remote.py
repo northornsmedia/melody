@@ -1,7 +1,8 @@
 """Standalone GUI entry point for Melody Phone Remote.
-Opens a sleek, modern Windows desktop card with the custom Melody logo,
-in-app QR code, connection link, host computer build info, and status ticker (no black terminal window!).
-Designed with Apple design language (SF typography hierarchy, clean dark surfaces, no glassmorphism).
+Opens a sleek, modern desktop card with the custom Melody logo,
+in-app rounded QR code, connection link, host computer build info, and status ticker.
+Built with CustomTkinter for true continuous corner radii, Apple dark mode aesthetics,
+and smooth responsive interactions (no square 90s Tkinter frames, no tacky glassmorphism).
 """
 import ctypes
 import io
@@ -14,8 +15,8 @@ import time
 import urllib.request
 import webbrowser
 import winreg
-import tkinter as tk
-from PIL import Image, ImageTk
+import customtkinter as ctk
+from PIL import Image, ImageDraw, ImageTk
 
 # Signal to phone_server that we're in GUI mode so it doesn't try to pop up external photo viewer
 os.environ["MELODY_GUI"] = "1"
@@ -54,31 +55,6 @@ def get_computer_build_info() -> str:
         return f"Host OS Build {platform.version()}"
 
 
-def _get_best_font(family_prefs, size=10, weight="normal"):
-    """Return the highest priority installed font from Apple/modern font preference list."""
-    try:
-        import tkinter.font as tkfont
-        installed = set(tkfont.families())
-        for f in family_prefs:
-            if f in installed:
-                return (f, size, weight)
-    except Exception:
-        pass
-    return ("Segoe UI", size, weight)
-
-
-def font_display(size=16, weight="bold"):
-    return _get_best_font(["SF Pro Display", "SF Pro", "Helvetica Neue", "Segoe UI Variable Display", "Segoe UI"], size, weight)
-
-
-def font_text(size=10, weight="normal"):
-    return _get_best_font(["SF Pro Text", "SF Pro", "Helvetica Neue", "Segoe UI Variable Text", "Segoe UI"], size, weight)
-
-
-def font_mono(size=9, weight="normal"):
-    return _get_best_font(["SF Mono", "Menlo", "Cascadia Code", "Consolas"], size, weight)
-
-
 def _enable_dark_title_bar(window):
     """Enable Windows 10/11 immersive dark mode on the native window title bar."""
     try:
@@ -86,7 +62,6 @@ def _enable_dark_title_bar(window):
         hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
         if not hwnd:
             hwnd = window.winfo_id()
-        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Windows 11 / Windows 10 20H1+)
         DWMWA_USE_IMMERSIVE_DARK_MODE = 20
         value = ctypes.c_int(1)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(
@@ -108,14 +83,15 @@ def _enable_high_dpi():
 
 
 class MelodyRemoteApp:
-    def __init__(self, root):
+    def __init__(self, root: ctk.CTk):
         self.root = root
         self.root.title("Melody Remote")
-        self.root.configure(bg="#0d0e12")
+        self.root.geometry("430x680")
         self.root.resizable(False, False)
+        self.root.configure(fg_color="#0e0f12")
 
-        # Center window on screen (clean Apple geometry)
-        win_w, win_h = 430, 650
+        # Center window on screen
+        win_w, win_h = 430, 680
         scr_w = self.root.winfo_screenwidth()
         scr_h = self.root.winfo_screenheight()
         pos_x = max(50, (scr_w - win_w) // 2)
@@ -126,8 +102,8 @@ class MelodyRemoteApp:
         self.current_url = ""
         self.server_port = int(os.environ.get("MELODY_PORT", "8080"))
         self.is_running = True
-        self.qr_photo = None
-        self.logo_photo = None
+        self.qr_ctk_image = None
+        self.logo_ctk_image = None
 
         self._apply_app_icon()
         self._build_ui()
@@ -151,203 +127,182 @@ class MelodyRemoteApp:
                 except Exception:
                     pass
 
-        try:
-            from melody_logo_data import LOGO_PNG_BYTES
-            img = Image.open(io.BytesIO(LOGO_PNG_BYTES))
-            self.icon_photo = ImageTk.PhotoImage(img.resize((32, 32), Image.Resampling.LANCZOS))
-            self.root.iconphoto(True, self.icon_photo)
-        except Exception:
-            pass
-
     def _build_ui(self):
-        container = tk.Frame(self.root, bg="#0d0e12", padx=22, pady=18)
-        container.pack(fill=tk.BOTH, expand=True)
+        # 1. Main Floating Card with Apple Squircle Geometry
+        card = ctk.CTkFrame(
+            self.root,
+            corner_radius=20,
+            fg_color="#18181b",
+            border_width=1,
+            border_color="#27272a",
+        )
+        card.pack(fill="both", expand=True, padx=16, pady=16)
 
-        # 1. Header with Logo & Brand
-        header_frame = tk.Frame(container, bg="#0d0e12")
-        header_frame.pack(fill=tk.X, pady=(0, 10))
+        # 2. Header with Logo & Brand
+        header = ctk.CTkFrame(card, fg_color="transparent")
+        header.pack(fill="x", padx=16, pady=(16, 10))
 
         # Logo image
         try:
             from melody_logo_data import LOGO_PNG_BYTES
-            logo_img = Image.open(io.BytesIO(LOGO_PNG_BYTES)).resize((44, 44), Image.Resampling.LANCZOS)
-            self.logo_photo = ImageTk.PhotoImage(logo_img)
-            logo_lbl = tk.Label(header_frame, image=self.logo_photo, bg="#0d0e12")
-            logo_lbl.pack(side=tk.LEFT, padx=(0, 14))
+            img = Image.open(io.BytesIO(LOGO_PNG_BYTES)).resize((44, 44), Image.Resampling.LANCZOS)
+            self.logo_ctk_image = ctk.CTkImage(light_image=img, dark_image=img, size=(44, 44))
+            logo_lbl = ctk.CTkLabel(header, text="", image=self.logo_ctk_image)
+            logo_lbl.pack(side="left", padx=(0, 14))
         except Exception:
             pass
 
-        title_box = tk.Frame(header_frame, bg="#0d0e12")
-        title_box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        title_box = ctk.CTkFrame(header, fg_color="transparent")
+        title_box.pack(side="left", fill="both", expand=True)
 
-        title_lbl = tk.Label(
+        title_lbl = ctk.CTkLabel(
             title_box,
             text="Melody",
-            font=font_display(18, "bold"),
-            fg="#ffffff",
-            bg="#0d0e12",
+            font=("Segoe UI", 20, "bold"),
+            text_color="#ffffff",
             anchor="w",
         )
-        title_lbl.pack(fill=tk.X)
+        title_lbl.pack(fill="x")
 
-        sub_lbl = tk.Label(
+        sub_lbl = ctk.CTkLabel(
             title_box,
             text="Autonomous AI Voice Copilot",
-            font=font_text(10, "normal"),
-            fg="#8b90a0",
-            bg="#0d0e12",
+            font=("Segoe UI", 11),
+            text_color="#a1a1aa",
             anchor="w",
         )
-        sub_lbl.pack(fill=tk.X)
+        sub_lbl.pack(fill="x")
 
-        # 2. Host Computer OS & Build Pill (Required for Every Computer)
+        # 3. Host Computer OS & Build Badge Pill
         host_info = get_computer_build_info()
-        build_frame = tk.Frame(
-            container,
-            bg="#161822",
-            padx=12,
-            pady=5,
-            highlightbackground="#232738",
-            highlightthickness=1,
+        build_pill = ctk.CTkFrame(
+            card,
+            corner_radius=14,
+            fg_color="#27272a",
+            border_width=1,
+            border_color="#3f3f46",
         )
-        build_frame.pack(fill=tk.X, pady=(0, 10))
+        build_pill.pack(fill="x", padx=16, pady=(0, 10))
 
-        build_lbl = tk.Label(
-            build_frame,
-            text=f"💻 {host_info}",
-            font=font_mono(9, "normal"),
-            fg="#a2a8bc",
-            bg="#161822",
+        build_lbl = ctk.CTkLabel(
+            build_pill,
+            text=f"💻  {host_info}",
+            font=("Consolas", 10, "bold"),
+            text_color="#e4e4e7",
             anchor="center",
         )
-        build_lbl.pack(fill=tk.X)
+        build_lbl.pack(fill="x", pady=5)
 
-        # 3. Status Pill
-        self.status_pill = tk.Label(
-            container,
+        # 4. Connection Status Pill
+        self.status_frame = ctk.CTkFrame(
+            card,
+            corner_radius=16,
+            fg_color="#1e293b",
+            border_width=1,
+            border_color="#334155",
+        )
+        self.status_frame.pack(pady=(0, 10))
+
+        self.status_lbl = ctk.CTkLabel(
+            self.status_frame,
             text="● Initializing secure bridge...",
-            font=font_text(10, "bold"),
-            fg="#2997ff",
-            bg="#0e1f33",
-            padx=14,
-            pady=4,
-            relief=tk.FLAT,
+            font=("Segoe UI", 11, "bold"),
+            text_color="#38bdf8",
         )
-        self.status_pill.pack(pady=(0, 10))
+        self.status_lbl.pack(padx=16, pady=4)
 
-        # 4. QR Code Card
-        qr_outer = tk.Frame(
-            container,
-            bg="#161822",
-            padx=1,
-            pady=1,
-            highlightbackground="#232738",
-            highlightthickness=1,
+        # 5. Rounded QR Code Card
+        self.qr_container = ctk.CTkFrame(
+            card,
+            corner_radius=22,
+            fg_color="#09090b",
+            border_width=1,
+            border_color="#27272a",
         )
-        qr_outer.pack(pady=(0, 8))
+        self.qr_container.pack(pady=(0, 8), padx=20)
 
-        self.qr_card = tk.Frame(qr_outer, bg="#ffffff", padx=10, pady=10)
-        self.qr_card.pack()
-
-        self.qr_label = tk.Label(
-            self.qr_card,
+        self.qr_label = ctk.CTkLabel(
+            self.qr_container,
             text="Generating QR Code...",
-            font=font_text(10, "normal"),
-            fg="#555555",
-            bg="#ffffff",
-            width=24,
-            height=12,
+            font=("Segoe UI", 11),
+            text_color="#71717a",
+            width=220,
+            height=220,
         )
-        self.qr_label.pack()
+        self.qr_label.pack(padx=12, pady=12)
 
-        scan_hint = tk.Label(
-            container,
+        scan_hint = ctk.CTkLabel(
+            card,
             text="Scan with your phone camera to connect",
-            font=font_text(10, "normal"),
-            fg="#8b90a0",
-            bg="#0d0e12",
+            font=("Segoe UI", 11),
+            text_color="#a1a1aa",
         )
         scan_hint.pack(pady=(0, 10))
 
-        # 5. Link & Quick Actions
-        link_card = tk.Frame(
-            container,
-            bg="#161822",
-            padx=14,
-            pady=10,
-            highlightbackground="#232738",
-            highlightthickness=1,
-        )
-        link_card.pack(fill=tk.X, pady=(0, 10))
-
-        self.url_var = tk.StringVar(value="Waiting for secure link...")
-        self.url_entry = tk.Entry(
-            link_card,
+        # 6. URL & One-Click Actions
+        self.url_var = ctk.StringVar(value="Waiting for secure link...")
+        self.url_entry = ctk.CTkEntry(
+            card,
             textvariable=self.url_var,
-            font=font_mono(9, "normal"),
-            fg="#2997ff",
-            bg="#0d0e12",
-            readonlybackground="#0d0e12",
-            relief=tk.FLAT,
+            font=("Consolas", 11),
+            corner_radius=10,
+            fg_color="#09090b",
+            border_width=1,
+            border_color="#27272a",
+            text_color="#38bdf8",
+            height=36,
             state="readonly",
         )
-        self.url_entry.pack(fill=tk.X, pady=(0, 8), ipady=4)
+        self.url_entry.pack(fill="x", padx=16, pady=(0, 8))
 
-        btn_row = tk.Frame(link_card, bg="#161822")
-        btn_row.pack(fill=tk.X)
+        btn_row = ctk.CTkFrame(card, fg_color="transparent")
+        btn_row.pack(fill="x", padx=16, pady=(0, 12))
 
-        self.copy_btn = tk.Button(
+        self.copy_btn = ctk.CTkButton(
             btn_row,
             text="📋 Copy Link",
-            font=font_text(10, "bold"),
-            fg="#ffffff",
-            bg="#0071e3",
-            activebackground="#0077ed",
-            activeforeground="#ffffff",
-            relief=tk.FLAT,
-            cursor="hand2",
-            padx=14,
-            pady=5,
+            font=("Segoe UI", 12, "bold"),
+            corner_radius=10,
+            fg_color="#0071e3",
+            hover_color="#0077ed",
+            text_color="#ffffff",
+            height=38,
             command=self.copy_link,
         )
-        self.copy_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        self.copy_btn.pack(side="left", fill="x", expand=True, padx=(0, 5))
 
-        self.open_btn = tk.Button(
+        self.open_btn = ctk.CTkButton(
             btn_row,
             text="🌐 Open on PC",
-            font=font_text(10, "normal"),
-            fg="#f5f5f7",
-            bg="#202433",
-            activebackground="#2a2f42",
-            activeforeground="#ffffff",
-            relief=tk.FLAT,
-            cursor="hand2",
-            padx=14,
-            pady=5,
+            font=("Segoe UI", 12),
+            corner_radius=10,
+            fg_color="#27272a",
+            hover_color="#3f3f46",
+            text_color="#f4f4f5",
+            height=38,
             command=self.open_browser,
         )
-        self.open_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 0))
+        self.open_btn.pack(side="left", fill="x", expand=True, padx=(5, 0))
 
-        # 6. Live Activity Bar
-        activity_frame = tk.Frame(
-            container,
-            bg="#11131a",
-            padx=10,
-            pady=5,
-            highlightbackground="#1e212d",
-            highlightthickness=1,
+        # 7. Live Activity Bar
+        activity_frame = ctk.CTkFrame(
+            card,
+            corner_radius=10,
+            fg_color="#09090b",
+            border_width=1,
+            border_color="#27272a",
+            height=34,
         )
-        activity_frame.pack(fill=tk.X, side=tk.BOTTOM)
+        activity_frame.pack(fill="x", padx=16, pady=(0, 14), side="bottom")
 
-        self.activity_lbl = tk.Label(
+        self.activity_lbl = ctk.CTkLabel(
             activity_frame,
-            text="Activity: Ready for commands from phone",
-            font=font_text(9, "normal"),
-            fg="#767b8d",
-            bg="#11131a",
+            text="  Activity: Ready for commands from phone",
+            font=("Segoe UI", 10),
+            text_color="#71717a",
             anchor="w",
         )
-        self.activity_lbl.pack(fill=tk.X)
+        self.activity_lbl.pack(fill="x", pady=4, padx=8)
 
     def _start_server_thread(self):
         """Start the phone bridge server in background."""
@@ -362,32 +317,43 @@ class MelodyRemoteApp:
     def _update_connection_ready(self, target_url):
         self.current_url = target_url
         self.url_var.set(target_url)
-        self.status_pill.config(
+        self.status_frame.configure(fg_color="#064e3b", border_color="#14532d")
+        self.status_lbl.configure(
             text="● Bridge Online (Ready to Control)",
-            fg="#30d158",
-            bg="#0e2216",
+            text_color="#4ade80",
         )
         self._render_qr(target_url)
 
     def _render_qr(self, url):
         try:
             import qrcode
-            qr = qrcode.QRCode(box_size=5, border=2)
+            qr = qrcode.QRCode(box_size=6, border=1)
             qr.add_data(url)
             qr.make(fit=True)
-            img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-            img = img.resize((200, 200), Image.Resampling.NEAREST)
-            self.qr_photo = ImageTk.PhotoImage(img)
-            self.qr_label.config(image=self.qr_photo, text="", width=200, height=200)
+            qr_img = qr.make_image(fill_color="#09090b", back_color="#ffffff").convert("RGBA")
+
+            # Render onto an Apple squircle rounded white card with anti-aliased padding
+            card_size = 210
+            rounded_card = Image.new("RGBA", (card_size, card_size), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(rounded_card)
+            draw.rounded_rectangle([(0, 0), (card_size - 1, card_size - 1)], radius=18, fill="#ffffff")
+
+            inner_size = card_size - 24
+            qr_resized = qr_img.resize((inner_size, inner_size), Image.Resampling.LANCZOS)
+            offset = ((card_size - inner_size) // 2, (card_size - inner_size) // 2)
+            rounded_card.paste(qr_resized, offset, qr_resized)
+
+            self.qr_ctk_image = ctk.CTkImage(light_image=rounded_card, dark_image=rounded_card, size=(card_size, card_size))
+            self.qr_label.configure(image=self.qr_ctk_image, text="")
         except Exception as e:
-            self.qr_label.config(text=f"QR Error: {e}")
+            self.qr_label.configure(text=f"QR Error: {e}")
 
     def copy_link(self):
         if self.current_url:
             self.root.clipboard_clear()
             self.root.clipboard_append(self.current_url)
-            self.copy_btn.config(text="✓ Copied!", bg="#30d158")
-            self.root.after(2000, lambda: self.copy_btn.config(text="📋 Copy Link", bg="#0071e3"))
+            self.copy_btn.configure(text="✓ Copied!", fg_color="#16a34a", hover_color="#15803d")
+            self.root.after(2000, lambda: self.copy_btn.configure(text="📋 Copy Link", fg_color="#0071e3", hover_color="#0077ed"))
 
     def open_browser(self):
         if self.current_url:
@@ -405,9 +371,9 @@ class MelodyRemoteApp:
                         data = json.loads(resp.read().decode("utf-8"))
                         last_cmd = data.get("last_command", "None")
                         if last_cmd and last_cmd != "None":
-                            self.activity_lbl.config(
-                                text=f"Last Command: {last_cmd[:45]}",
-                                fg="#2997ff",
+                            self.activity_lbl.configure(
+                                text=f"  Last Command: {last_cmd[:45]}",
+                                text_color="#38bdf8",
                             )
             except Exception:
                 pass
@@ -463,8 +429,11 @@ def main():
             _write_log(f"[smoke-test] exception={e!r}")
             code = 2
         os._exit(code)
+
     _enable_high_dpi()
-    root = tk.Tk()
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme("blue")
+    root = ctk.CTk()
     _enable_dark_title_bar(root)
     app = MelodyRemoteApp(root)
     root.mainloop()

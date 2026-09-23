@@ -38,6 +38,7 @@ python -m PyInstaller `
   --hidden-import color_grade `
   --hidden-import win_ocr `
   --hidden-import telemetry `
+  --collect-all customtkinter `
   --exclude-module faster_whisper `
   --exclude-module sounddevice `
   --exclude-module vosk `
