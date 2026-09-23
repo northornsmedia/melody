@@ -2027,11 +2027,30 @@ def try_fast_local_intent(text: str, raw: str = None):
         do_video_edit({"op": "stop_grading"})
         return True
 
-    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:पूरा\s+वीडियो\s*ग्रेड\s*करो|टाइमलाइन\s*ग्रेड\s*करो)$", text):
-        do_video_edit({"op": "grade_full_video", "look": "teal_orange"})
+    m = re.match(
+        r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:पूरा\s+वीडियो|फुल\s+वीडियो|टाइमलाइन)\s+ग्रेड\s*करो(?:\s+(.+)\s+के\s+साथ)?$",
+        text,
+    )
+    if m:
+        raw_look = (m.group(1) or "").strip()
+        if "कोडक" in raw_look or "2383" in raw_look:
+            look = "kodak 2383"
+        elif "गोल्डन" in raw_look:
+            look = "golden hour"
+        elif "मसाला" in raw_look:
+            look = "masala"
+        elif "एक्शन" in raw_look:
+            look = "action"
+        elif "विंटेज" in raw_look:
+            look = "warm_vintage"
+        elif raw_look:
+            look = raw_look
+        else:
+            look = "teal_orange"
+        do_video_edit({"op": "grade_full_video", "look": look})
         return True
 
-    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?ग्रेडिंग\s*(?:रोको|बंद\s*करो)$", text):
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?ग्रेडिंग\s*(?:रोको|बंद\s*करो|कैंसि?ल\s*करो|रद्द\s*करो)$", text):
         do_video_edit({"op": "stop_grading"})
         return True
 
@@ -2391,7 +2410,11 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         print(f"[timing] layer={layer} elapsed={layer_ms:.1f}ms total={total_ms:.1f}ms")
         return result
 
-    print(f"[you] {raw.strip()}")
+    try:
+        print(f"[you] {raw.strip()}")
+    except UnicodeEncodeError:
+        safe_raw = raw.strip().encode(sys.stdout.encoding or "utf-8", errors="backslashreplace").decode(sys.stdout.encoding or "utf-8", errors="ignore")
+        print(f"[you] {safe_raw}")
     text = clean_speech(raw)
     if not text:
         return _timed_return(True, "regex")

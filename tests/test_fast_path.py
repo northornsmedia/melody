@@ -983,11 +983,62 @@ class VideoEditorTests(unittest.TestCase):
             self.assertTrue(actions.try_fast_local_intent("cancel grading"))
             mock_edit.assert_called_with({"op": "stop_grading"})
 
-            # Hinglish & Hindi
+            # Hinglish with & without look
             self.assertTrue(actions.try_fast_local_intent("poora video grade karo"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "teal_orange"})
+
+            self.assertTrue(actions.try_fast_local_intent("kripya full video grade karo kodak 2383 ke saath"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "kodak 2383"})
+
+            self.assertTrue(actions.try_fast_local_intent("timeline grade karo golden hour ke saath"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "golden hour"})
+
             self.assertTrue(actions.try_fast_local_intent("grading roko"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
+
+            self.assertTrue(actions.try_fast_local_intent("zara grading band karo"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
+
+            self.assertTrue(actions.try_fast_local_intent("grading cancel karo"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
+
+            # Devanagari Hindi with & without look (same shape as line 2020)
             self.assertTrue(actions.try_fast_local_intent("पूरा वीडियो ग्रेड करो"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "teal_orange"})
+
+            self.assertTrue(actions.try_fast_local_intent("पूरा वीडियो ग्रेड करो कोडक के साथ"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "kodak 2383"})
+
+            self.assertTrue(actions.try_fast_local_intent("टाइमलाइन ग्रेड करो गोल्डन ऑवर के साथ"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "golden hour"})
+
+            self.assertTrue(actions.try_fast_local_intent("फुल वीडियो ग्रेड करो मसाला के साथ"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "masala"})
+
+            self.assertTrue(actions.try_fast_local_intent("कृपया पूरा वीडियो ग्रेड करो विंटेज के साथ"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "warm_vintage"})
+
+            self.assertTrue(actions.try_fast_local_intent("जरा टाइमलाइन ग्रेड करो एक्शन के साथ"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "action"})
+
+            # Devanagari Cancel patterns
             self.assertTrue(actions.try_fast_local_intent("ग्रेडिंग रोको"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
+
+            self.assertTrue(actions.try_fast_local_intent("ग्रेडिंग बंद करो"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
+
+            self.assertTrue(actions.try_fast_local_intent("ग्रेडिंग कैंसिल करो"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
+
+            self.assertTrue(actions.try_fast_local_intent("ग्रेडिंग कैंसल करो"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
+
+            self.assertTrue(actions.try_fast_local_intent("कृपया ग्रेडिंग रद्द करो"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
+
+            self.assertTrue(actions.try_fast_local_intent("ज़रा ग्रेडिंग रोको"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
 
     def test_universal_3d_cube_lut_generator(self):
         import color_grade
