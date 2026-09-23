@@ -37,6 +37,7 @@ python -m PyInstaller `
   --hidden-import video_editor `
   --hidden-import color_grade `
   --hidden-import win_ocr `
+  --hidden-import telemetry `
   --exclude-module faster_whisper `
   --exclude-module sounddevice `
   --exclude-module vosk `

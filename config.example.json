@@ -32,6 +32,11 @@
     "min_confidence": 0.6,
     "destructive_threshold": 0.7
   },
+  "telemetry": {
+    "enabled": false,
+    "dir": "~/.melody_traces",
+    "max_mb": 50
+  },
   "plan_cache_ttl_seconds": 604800,
   "chrome_profiles": [
     {

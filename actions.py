@@ -59,6 +59,8 @@ _APP_FUZZY_CACHE = {}
 
 import speaker
 speaker.set_enabled(CONFIG.get("tts", True))
+import telemetry
+telemetry.init_tracer(CONFIG)
 
 # ---------- STT error correction (fuzzy) ----------
 # Small models mishear verbs/keys ("tight" for "type", "inner" for "enter").
@@ -342,16 +344,18 @@ class _SessionContext:
         self.last_media = None
         self.last_raw = None
         self.last_plan = None
+        self.last_per_action = []
         self.history = []
 
-    def update(self, app=None, domain=None, query=None, contact=None, media=None, raw=None, plan=None):
+    def update(self, app=None, domain=None, query=None, contact=None, media=None, raw=None, plan=None, per_action=None):
         if app: self.last_app = app.lower().strip()
         if domain: self.last_domain = domain.lower().strip()
         if query: self.last_search_query = query.strip()
         if contact: self.last_contact = contact.strip()
         if media: self.last_media = media.strip()
         if raw: self.last_raw = raw.strip()
-        if plan: self.last_plan = plan
+        if plan is not None: self.last_plan = plan
+        if per_action is not None: self.last_per_action = per_action
         self.history.append({
             "time": time.time(),
             "app": self.last_app,
@@ -371,6 +375,7 @@ class _SessionContext:
         self.last_media = None
         self.last_raw = None
         self.last_plan = None
+        self.last_per_action = []
         self.history.clear()
 
 
@@ -1641,6 +1646,10 @@ def run_brain_actions(actions):
     """Execute action dicts from brain.understand(). Returns True if anything ran."""
     import capabilities
     import verification
+    tracer = telemetry.get_tracer()
+    collect_telemetry = getattr(tracer, "enabled", False)
+    per_action_records = [] if collect_telemetry else None
+
     ran = False
     for a in actions or []:
         if not isinstance(a, dict):
@@ -1650,6 +1659,8 @@ def run_brain_actions(actions):
         if not valid:
             print(f"[melody] [capability] schema notice: {err} in {a}")
         do = str(a.get("do", "")).lower()
+        t_act_start = time.perf_counter() if collect_telemetry else 0.0
+        act_ok = False
         try:
             if do == "open":
                 do_open(str(a.get("app", "")))
@@ -1760,10 +1771,24 @@ def run_brain_actions(actions):
             ok, fail_reason = verification.verify_action(do, a)
             if not ok:
                 print(f"[melody] [verification] step notice for {do!r}: {fail_reason}")
+            else:
+                act_ok = True
 
             ran = True
         except Exception as e:
+            act_ok = False
             print(f"[melody] action failed ({a}): {e}")
+        finally:
+            if collect_telemetry and do:
+                ms = (time.perf_counter() - t_act_start) * 1000.0
+                per_action_records.append({"do": do, "ok": act_ok, "ms": ms})
+
+    if collect_telemetry:
+        try:
+            SESSION.update(plan=actions, per_action=per_action_records)
+        except Exception:
+            pass
+
     return ran
 
 
@@ -2820,6 +2845,8 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     if t0 is None:
         t0 = time.perf_counter()
 
+    SESSION.last_per_action = []
+
     def _timed_return(result: bool, layer: str, t_layer_start: float = None) -> bool:
         now = time.perf_counter()
         layer_ms = (now - (t_layer_start if t_layer_start is not None else t0)) * 1000.0
@@ -2827,6 +2854,30 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         print(f"[timing] layer={layer} elapsed={layer_ms:.1f}ms total={total_ms:.1f}ms")
         if result and layer != "unrecognized":
             SESSION.update(raw=raw)
+
+        # Hook (a): Opt-in telemetry collection
+        tracer = telemetry.get_tracer()
+        if getattr(tracer, "enabled", False):
+            try:
+                timings = {
+                    "regex": round(layer_ms if layer in ("regex", "fast-local") else 0.0, 2),
+                    "jev": round(layer_ms if layer == "jev" else 0.0, 2),
+                    "brain": round(layer_ms if layer == "brain" else 0.0, 2),
+                    "exec": round(layer_ms, 2),
+                    "total": round(total_ms, 2),
+                }
+                plan = SESSION.last_plan or [{"do": layer}]
+                per_action = SESSION.last_per_action or [{"do": layer, "ok": bool(result), "ms": layer_ms}]
+                tracer.record_command(
+                    raw_command=raw,
+                    intent=layer,
+                    intent_conf=1.0 if (result and layer != "unrecognized") else 0.0,
+                    plan=plan,
+                    per_action=per_action,
+                    timings=timings,
+                )
+            except Exception:
+                pass
         return result
 
     try:

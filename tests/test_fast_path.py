@@ -46,6 +46,23 @@ def setUpModule():
     # 6. Mock clocks / time.sleep: eliminate artificial delays in unit tests
     _MODULE_PATCHERS.append(patch("time.sleep", return_value=None))
 
+    # 7. Block telemetry writes outside temp dirs (barrier extended to ~/.melody_traces)
+    trace_dir = os.path.abspath(os.path.expanduser("~/.melody_traces"))
+    orig_open = open
+    def _guarded_open(file, *args, **kwargs):
+        try:
+            if isinstance(file, (str, bytes, os.PathLike)):
+                abs_f = os.path.abspath(os.path.expanduser(str(file)))
+                if abs_f.startswith(trace_dir):
+                    raise AssertionError(f"Hermetic test violation: telemetry trace file write attempted outside temp dir: {abs_f}")
+        except AssertionError:
+            raise
+        except Exception:
+            pass
+        return orig_open(file, *args, **kwargs)
+
+    _MODULE_PATCHERS.append(patch("builtins.open", side_effect=_guarded_open))
+
     for p in _MODULE_PATCHERS:
         p.start()
 

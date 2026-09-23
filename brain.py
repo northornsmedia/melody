@@ -81,6 +81,15 @@ def record_correction(original_phrase: str, corrected_actions: list):
     cache_actions(original_phrase, corrected_actions)
     print(f"[brain] learned correction for: {original_phrase!r}")
 
+    # Hook (c): Opt-in telemetry correction event
+    try:
+        import telemetry
+        tracer = telemetry.get_tracer()
+        if getattr(tracer, "enabled", False):
+            tracer.record_correction(original_phrase, corrected_actions)
+    except Exception:
+        pass
+
 
 def get_correction(phrase: str) -> Optional[list]:
     key = _cache_key(phrase)
