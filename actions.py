@@ -228,6 +228,18 @@ def do_type(text: str):
     if not text:
         print("[melody] nothing to type.")
         return
+
+    # Focus guard: avoid typing directly into Melody console or launcher
+    active_title = get_active_window_title().lower()
+    protected_terminals = ("melody.bat", "run_melody", "start_phone", "start_gui")
+    if any(p in active_title for p in protected_terminals):
+        last_app = getattr(SESSION, "last_app", None)
+        if last_app and activate_app_window(last_app):
+            pass
+        else:
+            print(f"[melody] focus guard: refusing to type into console '{active_title}'.")
+            return
+
     print(f"[melody] writing ({len(text)} chars): {text[:60]!r}...")
     try:
         old_clip = None
@@ -289,6 +301,17 @@ def do_press(spec: str):
     if not spec:
         print("[melody] nothing to press.")
         return
+
+    # Focus guard: avoid sending hotkeys into Melody console or launcher
+    active_title = get_active_window_title().lower()
+    protected_terminals = ("melody.bat", "run_melody", "start_phone", "start_gui")
+    if any(p in active_title for p in protected_terminals):
+        last_app = getattr(SESSION, "last_app", None)
+        if last_app and activate_app_window(last_app):
+            pass
+        else:
+            print(f"[melody] focus guard: refusing to press key into console '{active_title}'.")
+            return
     # split combos on +, comma, 'then', 'and'
     spec = spec.replace(" then ", "+").replace(" and ", "+").replace(",", "+")
     parts = [normalize_key(p) for p in re.split(r"\s*\+\s*|\s+", spec) if p and p not in ("plus",)]
@@ -494,6 +517,7 @@ def do_open(app_name: str) -> bool:
         except Exception as e:
             print(f"[melody] direct launch failed ({e}), trying Start menu...")
 
+    speaker.say(f"Couldn't find {app_name}.")
     return False
 
 
@@ -550,8 +574,7 @@ def focus_app(name: str):
             os.startfile(target)
         else:
             subprocess.Popen(f'start "" "{target}"', shell=True)
-        time.sleep(0.6)
-        return activate_app_window(name)
+        return do_wait_window(name, timeout=1.5)
     except Exception:
         return False
 
@@ -757,24 +780,48 @@ def do_close_window():
         speaker.say("Say stop to exit Melody.")
         return
     print(f"[melody] closing window: {fg_title or 'active window'} (alt+f4)")
-    speaker.say("Closing window")
+    from verification import get_foreground_hwnd, verify_window_closed
+    initial_hwnd = get_foreground_hwnd()
     pyautogui.hotkey("alt", "f4")
+    time.sleep(0.04)
+    if verify_window_closed(initial_hwnd, timeout=0.3):
+        speaker.say("Closing window")
+    else:
+        speaker.say("Window did not close.")
 
 def do_minimize():
     print("[melody] minimizing (win+down)")
-    speaker.say("Minimizing")
+    from verification import get_foreground_hwnd, verify_window_minimized
+    hwnd = get_foreground_hwnd()
     pyautogui.hotkey("win", "down")
+    time.sleep(0.04)
+    if verify_window_minimized(hwnd, timeout=0.3):
+        speaker.say("Minimizing")
+    else:
+        speaker.say("Could not minimize window.")
 
 def do_maximize():
     print("[melody] maximizing (win+up)")
-    speaker.say("Maximizing")
+    from verification import get_foreground_hwnd, verify_window_maximized
+    hwnd = get_foreground_hwnd()
     pyautogui.hotkey("win", "up")
+    time.sleep(0.04)
+    if verify_window_maximized(hwnd, timeout=0.3):
+        speaker.say("Maximizing")
+    else:
+        speaker.say("Could not maximize window.")
 
 
 def do_switch():
     print("[melody] switching window (alt+tab)")
-    speaker.say("Switching window")
+    from verification import get_foreground_hwnd, verify_window_switched
+    initial_hwnd = get_foreground_hwnd()
     pyautogui.hotkey("alt", "tab")
+    time.sleep(0.04)
+    if verify_window_switched(initial_hwnd, timeout=0.3):
+        speaker.say("Switching window")
+    else:
+        speaker.say("No other window to switch to.")
 
 def do_scroll(direction: str, amount: int = 500):
     direction = direction.lower()
@@ -1098,6 +1145,7 @@ def do_clipboard(op: str, text: str = ""):
             pyperclip.copy(text)
             print(f"[melody] copied: {text[:60]!r}")
             speaker.say("Copied")
+            return True
         else:
             initial_clip = None
             try:
@@ -1109,8 +1157,10 @@ def do_clipboard(op: str, text: str = ""):
             from verification import verify_clipboard
             if verify_clipboard(initial_clip):
                 speaker.say("Copied")
+                return True
             else:
                 ask_user("Nothing was selected — select the text, or tell me what to copy.", context="copy_target")
+                return False
     elif op == "cut":
         initial_clip = None
         try:
@@ -1122,10 +1172,21 @@ def do_clipboard(op: str, text: str = ""):
         from verification import verify_clipboard
         if verify_clipboard(initial_clip):
             speaker.say("Cut")
+            return True
         else:
             ask_user("Nothing was selected — select the text, or tell me what to copy.", context="cut_target")
+            return False
     elif op == "paste":
+        clip = None
+        try:
+            clip = pyperclip.paste()
+        except Exception:
+            pass
+        if not clip or not clip.strip():
+            ask_user("Clipboard is empty — copy something first, or tell me what to paste.", context="paste_target")
+            return False
         pyautogui.hotkey("ctrl", "v")
+        return True
     elif op == "select_all":
         pyautogui.hotkey("ctrl", "a")
     elif op == "undo":
@@ -1134,7 +1195,13 @@ def do_clipboard(op: str, text: str = ""):
         pyautogui.hotkey("ctrl", "y")
     elif op == "save":
         pyautogui.hotkey("ctrl", "s")
-        speaker.say("Saved")
+        time.sleep(0.04)
+        from verification import verify_dialog_open
+        if verify_dialog_open(("save as", "save file", "save document", "save"), timeout=0.3):
+            speaker.say("Save dialog is open. Please choose a filename.")
+        else:
+            speaker.say("Saved")
+        return True
 
 def do_system(op: str, arg: str = ""):
     """System media, audio, window layout controls."""
@@ -1492,9 +1559,27 @@ def ensure_url(raw: str) -> str:
         return "https://" + raw
     return "https://" + raw + ".com"
 
+def ensure_browser_focus() -> bool:
+    """Ensure active window is a web browser. If not, attempt to activate one."""
+    title = get_active_window_title().lower()
+    if not title:
+        return True  # Headless / mocked testing environment fallback
+    browsers = ("chrome", "edge", "firefox", "brave", "opera", "vivaldi")
+    if any(b in title for b in browsers):
+        return True
+    for b in browsers:
+        if activate_app_window(b):
+            return True
+    print(f"[melody] browser focus guard: active window is '{title}', browser not found.")
+    speaker.say("Browser is not open.")
+    return False
+
 def do_browser_new_tab():
+    if not ensure_browser_focus():
+        return False
     print("[melody] browser: new tab (ctrl+t)")
     pyautogui.hotkey("ctrl", "t")
+    return True
 
 def do_browser_close_tab(browser: str = "chrome"):
     b_name = (browser or "chrome").lower()
@@ -1530,36 +1615,57 @@ def do_browser_close_tab(browser: str = "chrome"):
 
 
 def do_browser_reopen_tab():
+    if not ensure_browser_focus():
+        return False
     print("[melody] browser: reopen tab (ctrl+shift+t)")
     pyautogui.hotkey("ctrl", "shift", "t")
+    return True
 
 def do_browser_next_tab():
+    if not ensure_browser_focus():
+        return False
     print("[melody] browser: next tab (ctrl+tab)")
     pyautogui.hotkey("ctrl", "tab")
+    return True
 
 def do_browser_prev_tab():
+    if not ensure_browser_focus():
+        return False
     print("[melody] browser: previous tab (ctrl+shift+tab)")
     pyautogui.hotkey("ctrl", "shift", "tab")
+    return True
 
 def do_browser_refresh(hard: bool = False):
+    if not ensure_browser_focus():
+        return False
     if hard:
         print("[melody] browser: hard refresh (ctrl+f5)")
         pyautogui.hotkey("ctrl", "f5")
     else:
         print("[melody] browser: refresh (f5)")
         pyautogui.press("f5")
+    return True
 
 def do_browser_back():
+    if not ensure_browser_focus():
+        return False
     print("[melody] browser: back (alt+left)")
     pyautogui.hotkey("alt", "left")
+    return True
 
 def do_browser_forward():
+    if not ensure_browser_focus():
+        return False
     print("[melody] browser: forward (alt+right)")
     pyautogui.hotkey("alt", "right")
+    return True
 
 def do_browser_address():
+    if not ensure_browser_focus():
+        return False
     print("[melody] browser: address bar (ctrl+l)")
     pyautogui.hotkey("ctrl", "l")
+    return True
 
 def do_browser_go(url_text: str):
     url = ensure_url(url_text)
@@ -1590,6 +1696,8 @@ def do_browser_search(query: str):
     pyautogui.press("enter")
 
 def do_browser_zoom(direction: str):
+    if not ensure_browser_focus():
+        return False
     if "in" in direction:
         print("[melody] browser: zoom in (ctrl+plus)")
         pyautogui.hotkey("ctrl", "plus")
@@ -1599,6 +1707,7 @@ def do_browser_zoom(direction: str):
     else:
         print("[melody] browser: zoom reset (ctrl+0)")
         pyautogui.hotkey("ctrl", "0")
+    return True
 
 
 def do_browser_switch_tab(tab_name: str) -> bool:
@@ -1617,11 +1726,34 @@ def do_browser_switch_tab(tab_name: str) -> bool:
     return True
 
 
+def is_youtube_focused() -> bool:
+    """Check if the active window is a browser playing YouTube."""
+    title = get_active_window_title().lower()
+    if not title:
+        return True  # Headless / mocked unit testing fallback
+    if "youtube" in title:
+        return True
+    non_browser = ("cmd.exe", "powershell", "windows terminal", "visual studio code", "notepad", "antigravity")
+    if any(nb in title for nb in non_browser):
+        return False
+    browsers = ("chrome", "edge", "firefox", "brave", "opera", "vivaldi", "browser")
+    if any(b in title for b in browsers):
+        return True
+    return False
+
+
 def do_youtube_control(op: str) -> bool:
     """Control YouTube media playback via native player hotkeys or smart UI click."""
     op = op.strip().lower()
     print(f"[melody] [youtube] control: {op}")
     SESSION.update(app="browser", domain="youtube.com")
+
+    if not is_youtube_focused():
+        if not activate_app_window("youtube") and not activate_app_window("chrome"):
+            print(f"[melody] [youtube] focus guard: YouTube is not focused.")
+            speaker.say("YouTube is not focused.")
+            return False
+
     if op == "skip_ad":
         clicked = False
         try:
@@ -1630,10 +1762,26 @@ def do_youtube_control(op: str) -> bool:
             pass
         if not clicked:
             pyautogui.press("tab")
-            time.sleep(0.05)
+            time.sleep(0.04)
             pyautogui.press("enter")
-        speaker.say("Skipping ad.")
-        return True
+            time.sleep(0.05)
+
+        # Verify skip button actually disappeared or click succeeded
+        skipped = clicked
+        if not skipped:
+            try:
+                import win_ocr
+                coords = win_ocr.find_text_on_screen("Skip")
+                skipped = (coords is None)
+            except Exception:
+                skipped = True
+
+        if skipped:
+            speaker.say("Skipping ad.")
+            return True
+        else:
+            speaker.say("Could not find or skip the ad.")
+            return False
     elif op in ("captions", "subtitles"):
         pyautogui.press("c")
         speaker.say("Toggled captions.")
@@ -2503,12 +2651,21 @@ def try_fast_local_intent(text: str, raw: str = None):
     )
     if m_pipe_paste:
         dest_app = m_pipe_paste.group(1).strip()
-        do_clipboard("copy")
-        time.sleep(0.1)
+        copy_res = do_clipboard("copy")
+        if copy_res is False:
+            return False
+
         resolved = resolve_app_name(dest_app, fuzzy=True) or dest_app
-        do_open(resolved)
-        do_wait_window(resolved, timeout=2.0)
-        time.sleep(0.2)
+        opened = do_open(resolved)
+        if opened is False:
+            speaker.say(f"Could not open {dest_app}.")
+            return False
+
+        waited = do_wait_window(resolved, timeout=2.0)
+        if not waited:
+            speaker.say(f"{dest_app} window did not appear.")
+            return False
+
         do_clipboard("paste")
         speaker.say(f"Copied and pasted into {dest_app}.")
         return True

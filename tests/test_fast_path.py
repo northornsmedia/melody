@@ -1596,6 +1596,145 @@ class ClipboardVerificationTests(unittest.TestCase):
             )
 
 
+class ClosedLoopVerificationTests(unittest.TestCase):
+    """Hermetic unit tests for verified action execution and focus guards."""
+
+    def test_paste_empty_clipboard_asks_user(self):
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("pyperclip.paste", return_value=""), \
+             patch("actions.ask_user") as mock_ask:
+            res = actions.do_clipboard("paste")
+            self.assertFalse(res)
+            mock_hotkey.assert_not_called()
+            mock_ask.assert_called_once_with(
+                "Clipboard is empty — copy something first, or tell me what to paste.",
+                context="paste_target"
+            )
+
+    def test_paste_non_empty_clipboard_succeeds(self):
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("pyperclip.paste", return_value="some text"), \
+             patch("actions.ask_user") as mock_ask:
+            res = actions.do_clipboard("paste")
+            self.assertTrue(res)
+            mock_hotkey.assert_called_with("ctrl", "v")
+            mock_ask.assert_not_called()
+
+    def test_save_as_dialog_detection(self):
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("verification.verify_dialog_open", return_value=True), \
+             patch("actions.speaker.say") as mock_say:
+            res = actions.do_clipboard("save")
+            self.assertTrue(res)
+            mock_hotkey.assert_called_with("ctrl", "s")
+            mock_say.assert_called_with("Save dialog is open. Please choose a filename.")
+
+    def test_save_normal_file_saved_confirmation(self):
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("verification.verify_dialog_open", return_value=False), \
+             patch("actions.speaker.say") as mock_say:
+            res = actions.do_clipboard("save")
+            self.assertTrue(res)
+            mock_hotkey.assert_called_with("ctrl", "s")
+            mock_say.assert_called_with("Saved")
+
+    def test_window_operations_verified_success_and_failure(self):
+        # 1. Close window failure
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("verification.get_foreground_hwnd", return_value=1234), \
+             patch("verification.verify_window_closed", return_value=False), \
+             patch("actions.speaker.say") as mock_say:
+            actions.do_close_window()
+            mock_hotkey.assert_called_with("alt", "f4")
+            mock_say.assert_called_with("Window did not close.")
+
+        # 2. Minimize failure
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("verification.get_foreground_hwnd", return_value=1234), \
+             patch("verification.verify_window_minimized", return_value=False), \
+             patch("actions.speaker.say") as mock_say:
+            actions.do_minimize()
+            mock_hotkey.assert_called_with("win", "down")
+            mock_say.assert_called_with("Could not minimize window.")
+
+        # 3. Maximize failure
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("verification.get_foreground_hwnd", return_value=1234), \
+             patch("verification.verify_window_maximized", return_value=False), \
+             patch("actions.speaker.say") as mock_say:
+            actions.do_maximize()
+            mock_hotkey.assert_called_with("win", "up")
+            mock_say.assert_called_with("Could not maximize window.")
+
+        # 4. Switch failure
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("verification.get_foreground_hwnd", return_value=1234), \
+             patch("verification.verify_window_switched", return_value=False), \
+             patch("actions.speaker.say") as mock_say:
+            actions.do_switch()
+            mock_hotkey.assert_called_with("alt", "tab")
+            mock_say.assert_called_with("No other window to switch to.")
+
+    def test_youtube_focus_guard_blocks_when_not_focused(self):
+        with patch("actions.is_youtube_focused", return_value=False), \
+             patch("actions.activate_app_window", return_value=False), \
+             patch("actions.speaker.say") as mock_say, \
+             patch("pyautogui.press") as mock_press:
+            res = actions.do_youtube_control("mute")
+            self.assertFalse(res)
+            mock_press.assert_not_called()
+            mock_say.assert_called_with("YouTube is not focused.")
+
+    def test_browser_focus_guard_blocks_when_browser_not_open(self):
+        with patch("actions.get_active_window_title", return_value="Visual Studio Code"), \
+             patch("actions.activate_app_window", return_value=False), \
+             patch("actions.speaker.say") as mock_say, \
+             patch("pyautogui.hotkey") as mock_hotkey:
+            res = actions.do_browser_new_tab()
+            self.assertFalse(res)
+            mock_hotkey.assert_not_called()
+            mock_say.assert_called_with("Browser is not open.")
+
+    def test_do_open_unknown_app_reports_could_not_find(self):
+        with patch("actions.speaker.say") as mock_say:
+            res = actions.do_open("fakeunknownbinary")
+            self.assertFalse(res)
+            mock_say.assert_called_with("Couldn't find fakeunknownbinary.")
+
+    def test_cross_app_pipeline_aborts_on_empty_copy(self):
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("pyperclip.paste", return_value=""), \
+             patch("actions.ask_user") as mock_ask, \
+             patch("actions.speaker.say") as mock_say, \
+             patch.object(actions, "do_open") as mock_open, \
+             patch("verification.verify_clipboard", return_value=False):
+            res = actions.try_fast_local_intent("copy this and paste it in notepad")
+            self.assertFalse(res)
+            mock_ask.assert_called_once_with(
+                "Nothing was selected — select the text, or tell me what to copy.",
+                context="copy_target"
+            )
+            mock_open.assert_not_called()
+
+    def test_searchable_app_focus_check_failure(self):
+        import searchable_app
+        with patch("actions.activate_app_window", return_value=False), \
+             patch("os.startfile"), \
+             patch("subprocess.Popen"), \
+             patch("webbrowser.open"), \
+             patch("actions.speaker.say") as mock_say, \
+             patch("pyautogui.hotkey") as mock_hotkey:
+            res = searchable_app.do_searchable_app(
+                "whatsapp",
+                "Aman",
+                speaker=actions.speaker,
+                actions_mod=actions
+            )
+            self.assertFalse(res)
+            mock_hotkey.assert_not_called()
+            mock_say.assert_called_with("Could not focus Whatsapp.")
+
+
 if __name__ == "__main__":
     unittest.main()
 

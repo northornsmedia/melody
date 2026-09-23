@@ -126,30 +126,47 @@ def do_searchable_app(
             except Exception:
                 if config.web_fallback:
                     webbrowser.open(config.web_fallback)
-        time.sleep(1.2)
-        if activate_fn:
+        # Replace fixed 1.2s sleep with reactive window wait
+        do_wait_window = getattr(actions_mod, "do_wait_window", None)
+        if do_wait_window:
+            do_wait_window(config.app_name, timeout=1.5)
+        elif activate_fn:
             activate_fn(config.app_name)
+        else:
+            time.sleep(0.1)
 
-    time.sleep(0.35)
+    # Verify app is in foreground before sending search hotkeys
+    if activate_fn and not activate_fn(config.app_name):
+        print(f"[melody] [{config.app_name}] focus check failed: window not in foreground.")
+        if speaker:
+            speaker.say(f"Could not focus {config.app_name.capitalize()}.")
+        return False
 
     # 1. Trigger search hotkey (Ctrl+F, Ctrl+K, Ctrl+L, etc.)
     pyautogui.hotkey(*config.search_hotkey)
-    time.sleep(config.settle_delay)
+    time.sleep(0.05)
 
     # 2. Type target query
     pyautogui.typewrite(clean_query, interval=0.03)
-    time.sleep(0.4)
+    time.sleep(0.05)
     pyautogui.press("enter")
 
     # 3. Optional message composition and sending
     if message:
-        time.sleep(0.3)
+        time.sleep(0.05)
+        # Verify app is still focused before typing message
+        if activate_fn and not activate_fn(config.app_name):
+            print(f"[melody] [{config.app_name}] focus lost before sending message.")
+            if speaker:
+                speaker.say(f"Lost focus on {config.app_name.capitalize()}; message not sent.")
+            return False
+
         do_type_fn = getattr(actions_mod, "do_type", None)
         if do_type_fn:
             do_type_fn(message)
         else:
             pyautogui.typewrite(message, interval=0.02)
-        time.sleep(0.1)
+        time.sleep(0.05)
         pyautogui.press("enter")
 
     return True

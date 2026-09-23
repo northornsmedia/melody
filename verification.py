@@ -33,6 +33,107 @@ def get_active_window_title() -> str:
     return ""
 
 
+def get_foreground_hwnd() -> int:
+    """Return hwnd of foreground window, or 0."""
+    try:
+        import win32gui
+        return win32gui.GetForegroundWindow() or 0
+    except Exception:
+        pass
+    try:
+        import pygetwindow as gw
+        active = gw.getActiveWindow()
+        if active:
+            return getattr(active, "_hWnd", 0)
+    except Exception:
+        pass
+    return 0
+
+
+def verify_window_closed(initial_hwnd: int, timeout: float = 0.5) -> bool:
+    """Verify that the window with initial_hwnd is closed or lost foreground."""
+    if not initial_hwnd:
+        return True
+    t_end = time.time() + timeout
+    while time.time() < t_end:
+        try:
+            import win32gui
+            if not win32gui.IsWindow(initial_hwnd) or win32gui.GetForegroundWindow() != initial_hwnd:
+                return True
+        except Exception:
+            return True
+        time.sleep(0.04)
+    return False
+
+
+def verify_window_minimized(initial_hwnd: int, timeout: float = 0.5) -> bool:
+    """Verify that the window is minimized or no longer active foreground."""
+    if not initial_hwnd:
+        return True
+    t_end = time.time() + timeout
+    while time.time() < t_end:
+        try:
+            import win32gui
+            if win32gui.IsIconic(initial_hwnd) or win32gui.GetForegroundWindow() != initial_hwnd:
+                return True
+        except Exception:
+            pass
+        try:
+            import pygetwindow as gw
+            active = gw.getActiveWindow()
+            if not active or getattr(active, "_hWnd", 0) != initial_hwnd or active.isMinimized:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.04)
+    return False
+
+
+def verify_window_maximized(initial_hwnd: int, timeout: float = 0.5) -> bool:
+    """Verify that the window is maximized."""
+    if not initial_hwnd:
+        return True
+    t_end = time.time() + timeout
+    while time.time() < t_end:
+        try:
+            import win32gui
+            if win32gui.IsZoomed(initial_hwnd):
+                return True
+        except Exception:
+            pass
+        try:
+            import pygetwindow as gw
+            active = gw.getActiveWindow()
+            if active and getattr(active, "_hWnd", 0) == initial_hwnd and active.isMaximized:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.04)
+    return False
+
+
+def verify_window_switched(initial_hwnd: int, timeout: float = 0.5) -> bool:
+    """Verify that foreground window changed from initial_hwnd."""
+    t_end = time.time() + timeout
+    while time.time() < t_end:
+        current = get_foreground_hwnd()
+        if current and current != initial_hwnd:
+            return True
+        time.sleep(0.04)
+    return False
+
+
+def verify_dialog_open(title_keywords: Tuple[str, ...] = ("save as", "save", "open", "browse"), timeout: float = 0.4) -> bool:
+    """Check if a modal dialog (e.g. Save As) is currently open and focused."""
+    t_end = time.time() + timeout
+    while time.time() < t_end:
+        title = get_active_window_title().lower()
+        if any(kw in title for kw in title_keywords):
+            return True
+        time.sleep(0.04)
+    return False
+
+
 def verify_app_active(app_name: str, timeout: float = 1.0) -> bool:
     """Verify that an app with app_name in its title is in the foreground."""
     target = app_name.strip().lower()
