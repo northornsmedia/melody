@@ -1733,10 +1733,21 @@ class ClosedLoopVerificationTests(unittest.TestCase):
             mock_say.assert_called_with("Browser is not open.")
 
     def test_do_open_unknown_app_reports_could_not_find(self):
-        with patch("actions.speaker.say") as mock_say:
-            res = actions.do_open("fakeunknownbinary")
-            self.assertFalse(res)
-            mock_say.assert_called_with("Couldn't find fakeunknownbinary.")
+        actions._PENDING_CONTEXT = None
+        actions._PENDING_APP = None
+        try:
+            with patch("actions.speaker.say") as mock_say:
+                res = actions.do_open("fakeunknownbinary")
+                self.assertFalse(res)
+                # Smart not-found: still reports not-found, then offers browser fallback.
+                mock_say.assert_any_call("Couldn't find fakeunknownbinary.")
+                self.assertEqual(actions._PENDING_CONTEXT, "open_not_found_browser")
+                self.assertEqual(actions._PENDING_APP, "fakeunknownbinary")
+        finally:
+            actions._PENDING_CONTEXT = None
+            actions._PENDING_QUESTION = None
+            actions._PENDING_TIME = 0.0
+            actions._PENDING_APP = None
 
     def test_cross_app_pipeline_aborts_on_empty_copy(self):
         with patch("actions.pyautogui.hotkey") as mock_hotkey, \

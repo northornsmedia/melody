@@ -435,6 +435,377 @@ _WEB_DOMAINS = {
     "wikipedia": "https://wikipedia.org",
 }
 
+# ---------- SMART NOT-FOUND browser fallback ----------
+# When do_open cannot resolve an app, offer to open its web version
+# (known URL) or fall back to a generic web search.
+_BROWSER_FALLBACKS = {
+    **_WEB_DOMAINS,
+    "telegram": "https://web.telegram.org",
+    "instagram": "https://www.instagram.com",
+    "facebook": "https://www.facebook.com",
+    "discord": "https://discord.com/app",
+    "slack": "https://slack.com",
+    "outlook": "https://outlook.live.com",
+    "canva": "https://www.canva.com",
+    "figma": "https://www.figma.com",
+    "notion": "https://www.notion.so",
+    "spotify": "https://open.spotify.com",
+    "teams": "https://teams.microsoft.com",
+    "zoom": "https://zoom.us",
+}
+
+# Pending payload for the not-found yes/no loop + generic login flow.
+_PENDING_APP = None
+_PENDING_LOGIN_SITE = None
+_PENDING_LOGIN_GOAL = None
+_PENDING_LOGIN_METHOD = None
+
+# Context names (contain keywords so yes/no + browser/login routing is discoverable).
+OPEN_NOT_FOUND_CONTEXTS = (
+    "open_not_found_browser",
+    "open_not_found",
+    "open_browser_fallback",
+    "not_found_browser",
+)
+LOGIN_METHOD_CONTEXTS = ("login_method", "canva_login_method", "login_choice")
+LOGIN_IDENTIFIER_CONTEXTS = ("login_identifier", "login_credentials", "canva_login_identifier")
+
+_AFFIRMATIVE_EXACT = {
+    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "yess",
+    "yes please", "please yes", "go ahead", "do it", "open it",
+    "yes open", "yes do", "yes please open", "haan", "ha", "han",
+    "haanji", "hanji", "haan ji", "han ji", "haa", "theek hai",
+    "haan kholo", "haan karo", "kholo", "karo", "kar do", "khol do",
+    "हाँ", "हां", "हा", "जी हाँ", "हाँ जी", "खोलो", "करो", "कर दो",
+    "हाँ खोलो", "हाँ करो", "ठीक है",
+}
+
+_NEGATIVE_EXACT = {
+    "no", "nope", "nah", "no thanks", "not now", "no need",
+    "don't", "dont", "do not", "nahi", "nahin", "na", "nhi",
+    "nahi chahiye", "mat karo", "rehne do", "rehne de", "chhodo", "chhodo",
+    "नहीं", "नही", "ना", "मत करो", "रहने दो", "छोड़ो", "छोडो",
+    "नहीं चाहिए",
+}
+
+
+def _clean_yes_no_text(text: str) -> str:
+    t = str(text or "").strip().lower()
+    t = re.sub(r"^[.,;:!?\"'“”‘’\s]+|[.,;:!?\"'“”‘’\s]+$", "", t)
+    t = re.sub(r"\s+", " ", t)
+    return t
+
+
+def is_affirmative(text: str) -> bool:
+    """Trilingual yes: English / Hinglish / Devanagari."""
+    t = _clean_yes_no_text(text)
+    if not t:
+        return False
+    if t in _AFFIRMATIVE_EXACT:
+        return True
+    # Stripped command wrappers like "yes open it in browser", "haan browser me kholo"
+    if re.match(r"^(yes|yeah|yep|yup|sure|ok|okay)\b", t):
+        return True
+    if re.match(r"^(haan|han|haa|haanji|hanji)\b", t):
+        return True
+    if t.startswith(("हाँ", "हां", "हा")):
+        return True
+    # Bare action verbs as implicit yes in answer position
+    if t in ("kholo", "karo", "kar do", "khol do", "खोलो", "करो", "कर दो", "open", "open it", "do it"):
+        return True
+    # "yes ..." / "... kholo/kar do" anywhere in short replies
+    if len(t) <= 30 and any(k in t for k in ("haan", "हाँ", "हां")):
+        return True
+    return False
+
+
+def is_negative(text: str) -> bool:
+    """Trilingual no: English / Hinglish / Devanagari."""
+    t = _clean_yes_no_text(text)
+    if not t:
+        return False
+    if t in _NEGATIVE_EXACT:
+        return True
+    if re.match(r"^(no|nope|nah)\b", t):
+        return True
+    # Whole-word Hinglish "na" / "nahi" (avoid matching inside other words)
+    if re.search(r"\b(nahi|nahin|nhi)\b", t):
+        return True
+    if re.match(r"^na\b", t) or t == "na":
+        return True
+    if any(k in t for k in ("नहीं", "नही", "रहने दो", "मत करो", "छोड़ो", "छोडो")):
+        return True
+    if "nahi chahiye" in t or "rehne do" in t or "rehne de" in t:
+        return True
+    return False
+
+
+# Backwards-compatible aliases.
+_is_yes = is_affirmative
+_is_no = is_negative
+
+
+def get_browser_fallback_url(app_name: str):
+    """Return known web-app URL for an app, or None if generic search applies."""
+    key = str(app_name or "").strip().lower()
+    if not key:
+        return None
+    if key in _BROWSER_FALLBACKS:
+        return _BROWSER_FALLBACKS[key]
+    if key in _WEB_DOMAINS:
+        return _WEB_DOMAINS[key]
+    norm = _normalize_app_key(key)
+    for name, url in _BROWSER_FALLBACKS.items():
+        if _normalize_app_key(name) == norm:
+            return url
+    return None
+
+
+get_web_fallback_url = get_browser_fallback_url
+
+
+def do_browser_fallback_open(app_name: str) -> bool:
+    """Open known web version, else generic web search. Returns True if attempted."""
+    app_name = str(app_name or "").strip()
+    if not app_name:
+        return False
+    url = get_browser_fallback_url(app_name)
+    if url:
+        do_browser_go(url)
+    else:
+        do_browser_search(app_name)
+    return True
+
+
+open_browser_fallback = do_browser_fallback_open
+
+
+def ask_browser_fallback(app_name: str):
+    """Speak not-found + ask whether to open in browser (yes/no loop)."""
+    global _PENDING_APP
+    _PENDING_APP = str(app_name or "").strip()
+    ask_user(
+        f"Should I open {_PENDING_APP} in the browser?",
+        context="open_not_found_browser",
+    )
+
+
+# ---------- GENERIC LOGIN-WALL FRAMEWORK (+ Canva instance) ----------
+# Detect login walls via OCR keywords, ask method (Google/phone/email),
+# perform generic steps (click option -> type identifier -> submit),
+# verify wall is gone, then resume the original goal.
+LOGIN_WALL_KEYWORDS = (
+    "sign in",
+    "log in",
+    "signin",
+    "login",
+    "log-in",
+    "sign-in",
+    "continue with google",
+    "use your google account",
+    "sign in to continue",
+    "log in to continue",
+)
+
+LOGIN_METHODS = ("google", "phone", "email")
+
+CANVA_URL = "https://www.canva.com"
+CANVA_LOGIN_URL = "https://www.canva.com/login"
+
+
+def _get_login_screen_text():
+    """Return lowercase on-screen text via native OCR (mockable in tests)."""
+    try:
+        import win_ocr
+        data = win_ocr.grab_screen_and_ocr()
+        return str(data.get("text", "") or "")
+    except Exception:
+        return ""
+
+
+def is_login_wall_present(ocr_text=None) -> bool:
+    """True if a login wall is visible. Pass ocr_text for hermetic tests."""
+    if ocr_text is None:
+        text = _get_login_screen_text()
+    else:
+        text = str(ocr_text or "")
+    low = text.lower()
+    return any(kw in low for kw in LOGIN_WALL_KEYWORDS)
+
+
+detect_login_wall = is_login_wall_present
+check_login_wall = is_login_wall_present
+is_login_wall = is_login_wall_present
+
+
+def verify_login_landed(ocr_text=None) -> bool:
+    """True if login wall keywords are gone (login landed)."""
+    return not is_login_wall_present(ocr_text=ocr_text)
+
+
+is_logged_in = verify_login_landed
+verify_login_success = verify_login_landed
+is_login_wall_gone = verify_login_landed
+
+
+def resolve_login_method(text: str):
+    """Parse trilingual login-method answer -> 'google' | 'phone' | 'email' | None."""
+    t = str(text or "").strip().lower()
+    if not t:
+        return None
+    # Google (English/Hinglish/Devanagari)
+    if any(k in t for k in ("google", "gmail", "गूगल", "गुगल")):
+        return "google"
+    # Phone (English/Hinglish/Devanagari)
+    if any(k in t for k in (
+        "phone", "mobile", "phone number", "mobile number", "otp",
+        "फ़ोन", "फोन", "मोबाइल", "मोबाईल",
+    )):
+        return "phone"
+    # Email (English/Hinglish/Devanagari)
+    if any(k in t for k in ("email", "e-mail", "mail", "ईमेल", "इमेल")):
+        # Avoid misreading "gmail" already handled above; still email family.
+        return "email"
+    return None
+
+
+def ask_login_method(site: str = ""):
+    """Ask which login method to use (Google/phone/email)."""
+    global _PENDING_LOGIN_SITE
+    _PENDING_LOGIN_SITE = str(site or "").strip().lower() or "web"
+    label = f" for {_PENDING_LOGIN_SITE}" if _PENDING_LOGIN_SITE else ""
+    ask_user(
+        f"How should I log in{label}: Google, phone, or email?",
+        context="login_method",
+    )
+
+
+def ask_login_identifier(method: str = "", site: str = ""):
+    """Ask for missing credential (email address / phone number) instead of stalling."""
+    global _PENDING_LOGIN_METHOD, _PENDING_LOGIN_SITE
+    if method:
+        _PENDING_LOGIN_METHOD = str(method).strip().lower()
+    if site:
+        _PENDING_LOGIN_SITE = str(site).strip().lower()
+    method = (_PENDING_LOGIN_METHOD or method or "email").strip().lower()
+    if method == "phone":
+        question = "What phone number should I use to log in?"
+    else:
+        question = "What email address should I use to log in?"
+    ask_user(question, context="login_identifier")
+
+
+def perform_login_method(method: str, identifier=None, site: str = "") -> bool:
+    """Generic login steps: click option -> type identifier if given -> submit.
+
+    If phone/email identifier is missing, asks for it instead of stalling
+    and returns False (awaiting credentials).
+    """
+    raw_method = str(method or "").strip()
+    resolved = resolve_login_method(raw_method) or raw_method.strip().lower()
+    if resolved not in LOGIN_METHODS:
+        return False
+    ident = str(identifier).strip() if identifier is not None else ""
+    if resolved in ("phone", "email") and not ident:
+        ask_login_identifier(resolved, site=site or _PENDING_LOGIN_SITE or "")
+        return False
+    click_targets = {
+        "google": ["Continue with Google", "Sign in with Google", "Google"],
+        "phone": ["Use phone", "Continue with phone", "Phone"],
+        "email": ["Use email", "Continue with email", "Email"],
+    }
+    for target in click_targets.get(resolved, [resolved]):
+        try:
+            if do_ocr_click(target):
+                break
+        except Exception:
+            continue
+    if ident:
+        try:
+            do_type(ident)
+        except Exception:
+            pass
+    try:
+        do_press("enter")
+    except Exception:
+        pass
+    return True
+
+
+def handle_login_wall(site: str = "", goal=None, identifier=None) -> bool:
+    """Generic entry: if wall present, ask method and return False (pending);
+    if no wall, return True (continue original goal)."""
+    global _PENDING_LOGIN_SITE, _PENDING_LOGIN_GOAL
+    if not is_login_wall_present():
+        return True
+    _PENDING_LOGIN_SITE = str(site or "").strip().lower() or "web"
+    _PENDING_LOGIN_GOAL = goal
+    ask_login_method(site=_PENDING_LOGIN_SITE)
+    return False
+
+
+maybe_handle_login_wall = handle_login_wall
+
+
+def verify_and_resume_login(site: str = "", goal=None) -> bool:
+    """Verify wall is gone; on success resume original goal and confirm."""
+    if not verify_login_landed():
+        return False
+    try:
+        url = None
+        if isinstance(goal, dict):
+            url = goal.get("url") or goal.get("target")
+        if url:
+            do_browser_go(str(url))
+        elif site:
+            fallback = get_browser_fallback_url(site)
+            if fallback:
+                do_browser_go(fallback)
+    except Exception:
+        pass
+    try:
+        speaker.say(f"Logged in to {site or 'the site'}. Resuming.")
+    except Exception:
+        pass
+    return True
+
+
+def do_canva_login(identifier=None, method=None) -> bool:
+    """Working Canva instance of the generic login framework.
+
+    Goes to Canva, detects login wall, asks method if needed, performs the
+    chosen method, verifies, then resumes. Returns True when no further
+    input is needed, False when awaiting user (method/credentials).
+    """
+    global _PENDING_LOGIN_SITE, _PENDING_LOGIN_GOAL
+    try:
+        do_browser_go(CANVA_URL)
+    except Exception:
+        pass
+    if not is_login_wall_present():
+        return True
+    _PENDING_LOGIN_SITE = "canva"
+    _PENDING_LOGIN_GOAL = {"site": "canva", "url": CANVA_URL}
+    if method:
+        resolved = resolve_login_method(method) or str(method).strip().lower()
+        if resolved in LOGIN_METHODS:
+            ok = perform_login_method(resolved, identifier, site="canva")
+            if not ok:
+                return False
+            return verify_and_resume_login(site="canva", goal=_PENDING_LOGIN_GOAL)
+        ask_login_method(site="canva")
+        return False
+    if identifier:
+        # Identifier given but method unknown -> still need method choice.
+        ask_login_method(site="canva")
+        return False
+    ask_login_method(site="canva")
+    return False
+
+
+canva_login = do_canva_login
+do_login_canva = do_canva_login
+
 def do_open(app_name: str) -> bool:
     app_name = app_name.strip().lower().strip("?!.,;:\"'").strip()
     # Strip any leading action verbs in case caller passed "open slack", "launch slack", etc.
@@ -446,7 +817,12 @@ def do_open(app_name: str) -> bool:
     app_name = re.sub(r"\b(?:application|program|please|for me|app)\b", "", app_name, flags=re.IGNORECASE).strip()
     # strip conversational suffixes like "which is already opened"
     app_name = re.sub(r"\b(?:which\s+is\s+|that\s+is\s+|already\s+)?opened?\b", "", app_name).strip()
+    # strip window-focus phrasing ("existing chrome window", "go to chrome window", "the chrome window")
+    app_name = re.sub(r"\s+windows?$", "", app_name).strip()
     app_name = re.sub(r"^the\s+", "", app_name).strip()
+    app_name = re.sub(r"^(?:existing|current|currently\s+open)\s+", "", app_name).strip()
+    app_name = re.sub(r"^the\s+", "", app_name).strip()
+    app_name = re.sub(r"\s+windows?$", "", app_name).strip()
     if not app_name:
         print("[melody] open what?")
         return False
@@ -497,9 +873,19 @@ def do_open(app_name: str) -> bool:
     # 4. Check if an existing window is ALREADY OPEN!
     resolved_name = resolve_app_name(app_name) or resolve_app_name(app_name, fuzzy=True)
     check_target = resolved_name or app_name
-    if activate_app_window(check_target) or (resolved_name and activate_app_window(app_name)):
+    if activate_app_window(check_target):
         speaker.say(f"Switching to {check_target}")
         print(f"[melody] brought existing window {check_target!r} to front")
+        return True
+    if _PENDING_CONTEXT == "window_select":
+        # Several windows matched; the choice question is already asked.
+        # Wait for the user's reply instead of launching or reporting "not found".
+        return True
+    if resolved_name and activate_app_window(app_name):
+        speaker.say(f"Switching to {check_target}")
+        print(f"[melody] brought existing window {check_target!r} to front")
+        return True
+    if _PENDING_CONTEXT == "window_select":
         return True
 
     # Special developer shortcuts for code editors
@@ -530,55 +916,315 @@ def do_open(app_name: str) -> bool:
             print(f"[melody] direct launch failed ({e}), trying Start menu...")
 
     speaker.say(f"Couldn't find {app_name}.")
+    try:
+        ask_browser_fallback(app_name)
+    except Exception as e:
+        print(f"[melody] browser fallback ask failed: {e}")
     return False
+
+
+# ---------- app-identity window matching & multi-match disambiguation ----------
+# Matches windows by owning process/executable (chrome.exe, code.exe, ...) in
+# addition to title substring, with " - App" suffix normalization. When 2+
+# windows match, Melody asks which one instead of acting or saying "not found".
+
+# Markers for Melody's own console / developer terminals. Never matched unless
+# the user explicitly names that terminal (see _is_explicit_console_target).
+_WINDOW_OWN_CONSOLE_MARKERS = ("cmd.exe", "powershell", "windows terminal", "antigravity", "visual studio code")
+_WINDOW_EXPLICIT_KEYWORDS = ("cmd", "terminal", "powershell", "code", "antigravity")
+
+_WINDOW_TITLE_SUFFIX_RE = re.compile(r"\s+[-–—|]\s*[^-–—|]+$")
+
+# App keyword -> owning executable basenames (fallback: "<name with spaces removed>.exe").
+_APP_EXE_ALIASES = {
+    "chrome": ("chrome.exe",),
+    "google chrome": ("chrome.exe",),
+    "edge": ("msedge.exe", "edge.exe"),
+    "microsoft edge": ("msedge.exe",),
+    "firefox": ("firefox.exe",),
+    "brave": ("brave.exe",),
+    "opera": ("opera.exe",),
+    "code": ("code.exe",),
+    "vs code": ("code.exe",),
+    "vscode": ("code.exe",),
+    "visual studio code": ("code.exe",),
+    "visual studio": ("devenv.exe",),
+    "antigravity": ("antigravity.exe",),
+    "cursor": ("cursor.exe",),
+    "notepad": ("notepad.exe",),
+    "calculator": ("calculator.exe", "calc.exe"),
+    "calc": ("calc.exe",),
+    "paint": ("mspaint.exe",),
+    "mspaint": ("mspaint.exe",),
+    "settings": ("systemsettings.exe",),
+    "terminal": ("windowsterminal.exe", "wt.exe", "powershell.exe", "cmd.exe"),
+    "powershell": ("powershell.exe", "pwsh.exe"),
+    "cmd": ("cmd.exe",),
+    "command prompt": ("cmd.exe",),
+    "explorer": ("explorer.exe",),
+    "file explorer": ("explorer.exe",),
+    "task manager": ("taskmgr.exe",),
+    "whatsapp": ("whatsapp.exe",),
+    "slack": ("slack.exe",),
+    "discord": ("discord.exe",),
+    "telegram": ("telegram.exe",),
+    "spotify": ("spotify.exe",),
+    "excel": ("excel.exe",),
+    "word": ("winword.exe",),
+    "powerpoint": ("powerpnt.exe",),
+    "outlook": ("outlook.exe",),
+    "teams": ("teams.exe", "msteams.exe"),
+    "zoom": ("zoom.exe",),
+    "vlc": ("vlc.exe",),
+}
+
+# Pending multi-window choice state (set alongside _PENDING_CONTEXT == "window_select").
+_PENDING_WINDOW_CHOICES = []
+_PENDING_WINDOW_TARGET = ""
+
+# Reply -> 0-based window index (English + Hinglish roman + Devanagari Hindi).
+_WINDOW_SELECTION_WORDS = {
+    "1": 0, "one": 0, "first": 0, "1st": 0,
+    "pehla": 0, "pehle": 0, "pehla wala": 0, "ek": 0,
+    "एक": 0, "पहला": 0, "पहले": 0,
+    "2": 1, "two": 1, "second": 1, "2nd": 1,
+    "dusra": 1, "dusre": 1, "dusra wala": 1, "do": 1,
+    "दूसरा": 1, "दूसरे": 1, "दो": 1,
+    "3": 2, "three": 2, "third": 2, "3rd": 2,
+    "teesra": 2, "teesre": 2, "teen": 2,
+    "तीसरा": 2, "तीसरे": 2, "तीन": 2,
+    "4": 3, "four": 3, "fourth": 3, "4th": 3,
+    "chautha": 3, "chauthe": 3, "char": 3, "chaar": 3,
+    "चौथा": 3, "चौथे": 3, "चार": 3,
+    "5": 4, "five": 4, "fifth": 4, "5th": 4,
+    "panchwa": 4, "panchwan": 4, "paanch": 4,
+    "पांचवां": 4, "पांचवा": 4, "पांच": 4,
+    "6": 5, "six": 5, "sixth": 5, "6th": 5, "छठा": 5, "छह": 5,
+    "7": 6, "seven": 6, "seventh": 6, "7th": 6, "सातवां": 6, "सात": 6,
+    "8": 7, "eight": 7, "eighth": 7, "8th": 7, "आठवां": 7, "आठ": 7,
+    "9": 8, "nine": 8, "ninth": 8, "9th": 8, "नौवां": 8, "नौ": 8,
+    "10": 9, "ten": 9, "tenth": 9, "10th": 9, "दसवां": 9, "दस": 9,
+}
+
+
+def _normalize_window_title(title: str) -> str:
+    """Lowercase a window title and strip its trailing ' - App' suffix."""
+    t = str(title or "").strip().lower()
+    t = _WINDOW_TITLE_SUFFIX_RE.sub("", t).strip()
+    return t
+
+
+def _is_explicit_console_target(target: str, title_lower: str) -> bool:
+    """True when the user explicitly named the console/terminal in this title."""
+    if target in _WINDOW_EXPLICIT_KEYWORDS:
+        return True
+    for marker in _WINDOW_OWN_CONSOLE_MARKERS:
+        if marker in title_lower and (marker in target or target in marker):
+            return True
+    return False
+
+
+def _get_window_exe_name(hwnd) -> str:
+    """Return the owning process executable basename (e.g. 'chrome.exe'), or ''."""
+    try:
+        import win32process as _wp
+        import win32api as _wa
+        try:
+            _, pid = _wp.GetWindowThreadProcessId(hwnd)
+        except Exception:
+            return ""
+        if not pid:
+            return ""
+        handle = None
+        try:
+            handle = _wa.OpenProcess(0x0400 | 0x0010, False, pid)
+            path = _wp.GetModuleFileNameEx(handle, 0)
+        finally:
+            try:
+                if handle:
+                    _wa.CloseHandle(handle)
+            except Exception:
+                pass
+        return os.path.basename(str(path or "")).strip().lower()
+    except Exception:
+        return ""
+
+
+def _target_exe_names(target: str):
+    """Candidate executable basenames (with .exe) for an app keyword."""
+    t = str(target or "").strip().lower()
+    names = set(_APP_EXE_ALIASES.get(t, ()))
+    nospace = re.sub(r"[^a-z0-9]+", "", t)
+    if nospace:
+        names.add(nospace + ".exe")
+    first = t.split()[0] if t.split() else ""
+    if first:
+        names.add(re.sub(r"[^a-z0-9]+", "", first) + ".exe")
+    return names
+
+
+def find_matching_windows(target_keyword: str):
+    """List open windows owned by / titled for target_keyword (may be empty).
+
+    Matches by title substring (full and suffix-stripped, case-insensitive) or
+    by owning process executable name. Melody's own console/terminal windows
+    are skipped unless explicitly named."""
+    target = str(target_keyword or "").strip().lower()
+    target = re.sub(r"\s+windows?$", "", target).strip()
+    if not target:
+        return []
+    try:
+        import pygetwindow as gw
+        windows = gw.getAllWindows()
+    except Exception as e:
+        print(f"[melody] window search note: {e}")
+        return []
+    exe_names = _target_exe_names(target)
+    t_nospace = re.sub(r"[^a-z0-9]+", "", target)
+    matches = []
+    for w in windows:
+        try:
+            raw_title = (getattr(w, "title", "") or "").strip()
+        except Exception:
+            continue
+        if not raw_title:
+            continue
+        title_lower = raw_title.lower()
+        base = _normalize_window_title(raw_title)
+        hit = (target in title_lower) or (bool(base) and target in base)
+        if not hit:
+            try:
+                hwnd = getattr(w, "_hWnd", 0)
+                exe = _get_window_exe_name(hwnd) if hwnd else ""
+            except Exception:
+                exe = ""
+            if exe:
+                exe_base = exe[:-4] if exe.endswith(".exe") else exe
+                e_nospace = re.sub(r"[^a-z0-9]+", "", exe_base)
+                if (exe in exe_names or target == exe_base or target in exe_base
+                        or (t_nospace and exe_base in t_nospace)
+                        or (e_nospace and t_nospace and e_nospace in t_nospace)):
+                    hit = True
+        if not hit:
+            continue
+        # Avoid accidentally matching Melody console or developer terminal unless explicitly targeted
+        if not _is_explicit_console_target(target, title_lower) and any(
+            x in title_lower for x in _WINDOW_OWN_CONSOLE_MARKERS
+        ):
+            continue
+        matches.append(w)
+    return matches
+
+
+def _focus_window_now(w) -> bool:
+    """Bring one window to the foreground (single-match focus path)."""
+    try:
+        import win32gui, win32con
+        try:
+            if w.isMinimized:
+                w.restore()
+            pyautogui.press("alt")  # Gain Windows foreground rights
+            win32gui.ShowWindow(w._hWnd, win32con.SW_RESTORE)
+            win32gui.SetForegroundWindow(w._hWnd)
+            if ACTION_SETTLE_DELAY:
+                time.sleep(ACTION_SETTLE_DELAY)
+            return True
+        except Exception:
+            try:
+                pyautogui.press("alt")
+                win32gui.ShowWindow(w._hWnd, win32con.SW_RESTORE)
+                win32gui.SetForegroundWindow(w._hWnd)
+                if ACTION_SETTLE_DELAY:
+                    time.sleep(ACTION_SETTLE_DELAY)
+                return True
+            except Exception:
+                return False
+    except Exception as e:
+        print(f"[melody] window search note: {e}")
+        return False
+
+
+def parse_window_selection(text: str, count: int):
+    """Parse a disambiguation reply (digit / number-word / ordinal, EN/HI) to a 0-based index."""
+    if count <= 0:
+        return None
+    t = str(text or "").strip().lower()
+    if not t:
+        return None
+    m = re.search(r"\d+", t)
+    if m:
+        n = int(m.group(0))
+        if 1 <= n <= count:
+            return n - 1
+        return None
+    for word in sorted(_WINDOW_SELECTION_WORDS, key=len, reverse=True):
+        if word in t:
+            idx = _WINDOW_SELECTION_WORDS[word]
+            if idx < count:
+                return idx
+            return None
+    return None
+
+
+def _ask_window_disambiguation(target: str, matches) -> None:
+    """Ask which of several matching windows to focus (numbered, trilingual replies)."""
+    parts = []
+    for i, w in enumerate(matches, 1):
+        try:
+            label = (getattr(w, "title", "") or "").strip()
+        except Exception:
+            label = ""
+        parts.append(f"{i}. {label or 'untitled window'}")
+    listing = ", ".join(parts)
+    ask_user(
+        f"Which {target} window? {listing}. "
+        "Say 1, 2 / one, two / pehla, dusra / पहला, दूसरा — or cancel.",
+        context="window_select",
+    )
 
 
 def activate_app_window(target_keyword: str) -> bool:
     """Find a window matching target_keyword (e.g. 'chrome', 'slack', 'edge')
-    and bring it to foreground safely. Returns True if activated, False otherwise."""
-    target_keyword = target_keyword.strip().lower()
-    if not target_keyword:
+    and bring it to foreground safely. Returns True if activated, False otherwise.
+
+    Matches by owning process/executable name as well as title. When 2+
+    windows match, asks which one (pending 'window_select') instead of acting.
+    """
+    global _PENDING_WINDOW_CHOICES, _PENDING_WINDOW_TARGET
+    target = str(target_keyword or "").strip().lower()
+    target = re.sub(r"\s+windows?$", "", target).strip()
+    if not target:
         return False
+    matches = find_matching_windows(target)
+    if not matches:
+        return False
+    if len(matches) == 1:
+        return bool(_focus_window_now(matches[0]))
+    # Several windows match: do NOT act and do NOT report "not found" — ask.
     try:
-        import pygetwindow as gw
-        import win32gui, win32con
-        for w in gw.getAllWindows():
-            title = (w.title or "").strip().lower()
-            if not title:
-                continue
-            if target_keyword in title:
-                # Avoid accidentally matching Melody console or developer terminal unless explicitly targeted
-                if target_keyword not in ("cmd", "terminal", "powershell", "code") and any(
-                    x in title for x in ("cmd.exe", "powershell", "windows terminal", "antigravity", "visual studio code")
-                ):
-                    continue
-                try:
-                    if w.isMinimized:
-                        w.restore()
-                    pyautogui.press("alt")  # Gain Windows foreground rights
-                    win32gui.ShowWindow(w._hWnd, win32con.SW_RESTORE)
-                    win32gui.SetForegroundWindow(w._hWnd)
-                    if ACTION_SETTLE_DELAY:
-                        time.sleep(ACTION_SETTLE_DELAY)
-                    return True
-                except Exception:
-                    try:
-                        pyautogui.press("alt")
-                        win32gui.ShowWindow(w._hWnd, win32con.SW_RESTORE)
-                        win32gui.SetForegroundWindow(w._hWnd)
-                        if ACTION_SETTLE_DELAY:
-                            time.sleep(ACTION_SETTLE_DELAY)
-                        return True
-                    except Exception:
-                        pass
+        if (_PENDING_CONTEXT == "window_select"
+                and _PENDING_WINDOW_TARGET == target
+                and list(_PENDING_WINDOW_CHOICES or [])
+                and (time.time() - _PENDING_TIME) <= PENDING_TIMEOUT_SECONDS):
+            return False  # choice question already asked; waiting for the reply
+    except Exception:
+        pass
+    _PENDING_WINDOW_CHOICES = list(matches)
+    _PENDING_WINDOW_TARGET = target
+    try:
+        _ask_window_disambiguation(target, matches)
     except Exception as e:
         print(f"[melody] window search note: {e}")
     return False
 
 def focus_app(name: str):
     """Bring target application window to foreground safely."""
-    name = name.strip().lower()
+    name = str(name or "").strip().lower()
+    name = re.sub(r"\s+windows?$", "", name).strip()
     if activate_app_window(name):
+        return True
+    if _PENDING_CONTEXT == "window_select":
+        # Disambiguation already asked; never launch a duplicate while waiting.
         return True
     target = APP_MAP.get(name, name)
     try:
@@ -1585,7 +2231,12 @@ def ask_user(question: str, context: str = None):
     _PENDING_QUESTION = question
     _PENDING_CONTEXT = context
     _PENDING_TIME = time.time()
-    print(f"[melody] question: {question}")
+    try:
+        print(f"[melody] question: {question}")
+    except UnicodeEncodeError:
+        enc = sys.stdout.encoding if (sys.stdout and getattr(sys.stdout, "encoding", None)) else "utf-8"
+        safe = str(question).encode(enc or "utf-8", errors="backslashreplace").decode(enc or "utf-8", errors="ignore")
+        print(f"[melody] question: {safe}")
     speaker.say(question)
 
 def get_pending_question():
@@ -1602,6 +2253,8 @@ def do_wait_window(title_keyword: str, timeout: float = 2.5) -> bool:
     title_keyword = title_keyword.strip().lower()
     if not title_keyword:
         return True
+    if _PENDING_CONTEXT == "window_select":
+        return False  # disambiguation pending; never spin while awaiting the user's choice
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout:
         if activate_app_window(title_keyword):
@@ -2292,6 +2945,21 @@ def run_brain_actions(actions):
                 ans_text = str(a.get("text", "")).strip()
                 print(f"[melody] {ans_text}")
                 speaker.say(ans_text)
+            elif do in ("browser_fallback", "open_browser", "not_found_fallback"):
+                do_browser_fallback_open(str(a.get("app", a.get("target", ""))))
+            elif do in ("login", "login_wall", "web_login"):
+                site = str(a.get("site", a.get("target", ""))).strip() or "web"
+                method = a.get("method")
+                ident = a.get("identifier", a.get("email", a.get("phone")))
+                if method or ident:
+                    perform_login_method(str(method or "email"), ident, site=site)
+                else:
+                    handle_login_wall(site=site, goal=a)
+            elif do in ("canva_login", "canva", "login_canva"):
+                do_canva_login(
+                    identifier=a.get("identifier", a.get("email", a.get("phone"))),
+                    method=a.get("method"),
+                )
             else:
                 continue
 
@@ -3268,6 +3936,52 @@ def try_fast_local_intent(text: str, raw: str = None):
         do_gemini_screen_qa("स्क्रीन पर क्या दिख रहा है संक्षेप में बताइए।")
         return True
 
+    # --------------------------------------------------------------------------
+    # CANVA LOGIN (generic login-wall framework instance)
+    # English / Hinglish / Devanagari
+    # --------------------------------------------------------------------------
+    if re.match(
+        r"^(?:please\s+)?(?:login|log\s*in|sign\s*in)\s+(?:to\s+)?canva(?:\.com)?$",
+        text, re.IGNORECASE,
+    ):
+        do_canva_login()
+        return True
+
+    if re.match(
+        r"^(?:please\s+)?(?:open\s+)?canva\s+(?:and\s+)?(?:login|log\s*in|sign\s*in)$",
+        text, re.IGNORECASE,
+    ):
+        do_canva_login()
+        return True
+
+    if re.match(
+        r"^(?:kripya\s+|zara\s+)?canva\s+(?:me(?:in)?\s+)?login\s*karo(?:\s+canva\s+me(?:in)?)?$",
+        text, re.IGNORECASE,
+    ):
+        do_canva_login()
+        return True
+
+    if re.match(
+        r"^(?:kripya\s+|zara\s+)?canva\s+khol(?:o|iye)(?:\s+aur\s+login\s*karo)?$",
+        text, re.IGNORECASE,
+    ):
+        do_canva_login()
+        return True
+
+    if re.match(
+        r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?कैनवा\s+(?:में\s+)?लॉगिन\s*करो$",
+        text,
+    ):
+        do_canva_login()
+        return True
+
+    if re.match(
+        r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?कैनवा\s+खोलो(?:\s+और\s+लॉगिन\s*करो)?$",
+        text,
+    ):
+        do_canva_login()
+        return True
+
     return None
 
 
@@ -3500,14 +4214,24 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         print(f"[melody] correction error: {e}")
 
     global _PENDING_CONTEXT, _PENDING_QUESTION, _PENDING_TIME
+    global _PENDING_APP, _PENDING_LOGIN_SITE, _PENDING_LOGIN_GOAL, _PENDING_LOGIN_METHOD
+    global _PENDING_WINDOW_CHOICES, _PENDING_WINDOW_TARGET
 
     # 0) Conversational answer to a previous question asked by Melody
     if _PENDING_CONTEXT:
-        # Check cancel words
-        if text in ("cancel", "never mind", "nevermind", "forget it", "abort", "dismiss", "stop asking"):
+        # Check cancel words (English + Hinglish + Devanagari Hindi)
+        if text in ("cancel", "never mind", "nevermind", "forget it", "abort", "dismiss", "stop asking",
+                    "cancel karo", "radd karo", "rehne do", "rehene do", "chhodo", "chodo", "rehnedo",
+                    "रद्द करो", "रहने दो", "छोड़ो", "छोडो"):
             _PENDING_CONTEXT = None
             _PENDING_QUESTION = None
             _PENDING_TIME = 0.0
+            _PENDING_APP = None
+            _PENDING_LOGIN_SITE = None
+            _PENDING_LOGIN_GOAL = None
+            _PENDING_LOGIN_METHOD = None
+            _PENDING_WINDOW_CHOICES = []
+            _PENDING_WINDOW_TARGET = ""
             print("[melody] pending question cancelled.")
             speaker.say("Cancelled.")
             return _timed_return(True, "regex")
@@ -3517,6 +4241,12 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
             _PENDING_CONTEXT = None
             _PENDING_QUESTION = None
             _PENDING_TIME = 0.0
+            _PENDING_APP = None
+            _PENDING_LOGIN_SITE = None
+            _PENDING_LOGIN_GOAL = None
+            _PENDING_LOGIN_METHOD = None
+            _PENDING_WINDOW_CHOICES = []
+            _PENDING_WINDOW_TARGET = ""
 
     if _PENDING_CONTEXT == "chrome_profile":
         _PENDING_CONTEXT = None
@@ -3582,15 +4312,148 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         _PENDING_TIME = 0.0
         res = do_draw(text)
         return _timed_return(res, "regex")
+    elif _PENDING_CONTEXT == "window_select":
+        choices = list(_PENDING_WINDOW_CHOICES or [])
+        want = (_PENDING_WINDOW_TARGET or "").strip()
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
+        _PENDING_WINDOW_CHOICES = []
+        _PENDING_WINDOW_TARGET = ""
+        idx = parse_window_selection(text, len(choices))
+        if idx is not None and 0 <= idx < len(choices):
+            chosen = choices[idx]
+            try:
+                chosen_title = (getattr(chosen, "title", "") or "").strip()
+            except Exception:
+                chosen_title = ""
+            if _focus_window_now(chosen):
+                speaker.say(f"Switching to {chosen_title or want}")
+            else:
+                speaker.say(f"Could not focus {chosen_title or want}.")
+            return _timed_return(True, "regex")
+        # Not a window choice (digit / number-word / ordinal): fall through
+        # and handle the utterance as a fresh command.
+    elif _PENDING_CONTEXT in OPEN_NOT_FOUND_CONTEXTS:
+        pending_app = (_PENDING_APP or "").strip()
+        if is_affirmative(text):
+            _PENDING_CONTEXT = None
+            _PENDING_QUESTION = None
+            _PENDING_TIME = 0.0
+            _PENDING_APP = None
+            do_browser_fallback_open(pending_app or text)
+            return _timed_return(True, "regex")
+        elif is_negative(text):
+            _PENDING_CONTEXT = None
+            _PENDING_QUESTION = None
+            _PENDING_TIME = 0.0
+            _PENDING_APP = None
+            return _timed_return(True, "regex")
+        else:
+            # Not a yes/no answer: drop the stale fallback offer and
+            # fall through so the utterance is handled as a fresh command.
+            _PENDING_CONTEXT = None
+            _PENDING_QUESTION = None
+            _PENDING_TIME = 0.0
+            _PENDING_APP = None
+    elif _PENDING_CONTEXT in LOGIN_METHOD_CONTEXTS:
+        site = (_PENDING_LOGIN_SITE or "").strip() or "web"
+        goal = _PENDING_LOGIN_GOAL
+        method = resolve_login_method(text) or resolve_login_method(raw)
+        if method:
+            _PENDING_CONTEXT = None
+            _PENDING_QUESTION = None
+            _PENDING_TIME = 0.0
+            _PENDING_LOGIN_METHOD = method
+            if method == "google":
+                perform_login_method(method, None, site=site)
+                if verify_login_landed():
+                    verify_and_resume_login(site=site, goal=goal)
+                    _PENDING_LOGIN_SITE = None
+                    _PENDING_LOGIN_GOAL = None
+                    _PENDING_LOGIN_METHOD = None
+                return _timed_return(True, "regex")
+            # phone/email need identifier -> ask instead of stalling
+            ask_login_identifier(method, site=site)
+            return _timed_return(True, "regex")
+        # User may have dictated the credential directly (email/phone).
+        maybe_ident = text.strip()
+        if ("@" in maybe_ident or re.search(r"\+?\d[\d\s\-]{6,}\d", maybe_ident)):
+            guessed = "email" if "@" in maybe_ident else "phone"
+            _PENDING_CONTEXT = None
+            _PENDING_QUESTION = None
+            _PENDING_TIME = 0.0
+            _PENDING_LOGIN_METHOD = guessed
+            perform_login_method(guessed, maybe_ident, site=site)
+            if verify_login_landed():
+                verify_and_resume_login(site=site, goal=goal)
+                _PENDING_LOGIN_SITE = None
+                _PENDING_LOGIN_GOAL = None
+                _PENDING_LOGIN_METHOD = None
+            return _timed_return(True, "regex")
+        # Unclear method answer: re-ask (keeps yes/no-style loop alive).
+        ask_login_method(site=site)
+        return _timed_return(True, "regex")
+    elif _PENDING_CONTEXT in LOGIN_IDENTIFIER_CONTEXTS:
+        site = (_PENDING_LOGIN_SITE or "").strip() or "web"
+        goal = _PENDING_LOGIN_GOAL
+        method = (_PENDING_LOGIN_METHOD or "").strip() or resolve_login_method(text) or "email"
+        # If user actually gave a method name here, route back to method flow.
+        if resolve_login_method(text) and "@" not in text and not re.search(r"\+?\d[\d\s\-]{6,}\d", text):
+            _PENDING_LOGIN_METHOD = resolve_login_method(text)
+            if _PENDING_LOGIN_METHOD == "google":
+                _PENDING_CONTEXT = None
+                _PENDING_QUESTION = None
+                _PENDING_TIME = 0.0
+                perform_login_method("google", None, site=site)
+                if verify_login_landed():
+                    verify_and_resume_login(site=site, goal=goal)
+                    _PENDING_LOGIN_SITE = None
+                    _PENDING_LOGIN_GOAL = None
+                    _PENDING_LOGIN_METHOD = None
+                return _timed_return(True, "regex")
+            ask_login_identifier(_PENDING_LOGIN_METHOD, site=site)
+            return _timed_return(True, "regex")
+        ident = raw.strip() if raw and raw.strip() else text.strip()
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
+        perform_login_method(method, ident, site=site)
+        if verify_login_landed():
+            verify_and_resume_login(site=site, goal=goal)
+            _PENDING_LOGIN_SITE = None
+            _PENDING_LOGIN_GOAL = None
+            _PENDING_LOGIN_METHOD = None
+        else:
+            _PENDING_LOGIN_SITE = None
+            _PENDING_LOGIN_GOAL = None
+            _PENDING_LOGIN_METHOD = None
+        return _timed_return(True, "regex")
     elif _PENDING_CONTEXT:
         _PENDING_CONTEXT = None
         _PENDING_QUESTION = None
         _PENDING_TIME = 0.0
+        _PENDING_APP = None
+        _PENDING_LOGIN_SITE = None
+        _PENDING_LOGIN_GOAL = None
+        _PENDING_LOGIN_METHOD = None
+        _PENDING_WINDOW_CHOICES = []
+        _PENDING_WINDOW_TARGET = ""
 
     # User-defined repeated workflows stay entirely local and execute immediately.
     if try_macro(text):
         SESSION.update(raw=raw)
         return _timed_return(True, "macro")
+
+    # Verified compound multi-app goals (generic run_goal plans, no per-app
+    # handlers). Tried before loose splitting so OPEN-AND-TYPE / SELECT-RANGE /
+    # COPY-OPEN-PASTE / DOCUMENT stay atomic with per-step verification.
+    try:
+        import compound_goals as _cg
+        if _cg.try_compound_goal(text, raw):
+            return _timed_return(True, "compound-goal")
+    except Exception as _cg_err:
+        print(f"[melody] [compound-goal] note: {_cg_err}")
 
     # Multi-step compound goal -> decompose and execute autonomously via Gemini 2.5 Flash Agent
     # (e.g. "open spotify, search for the weeknd, and play", "open notepad and write a note")
@@ -3829,6 +4692,44 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         do_browser_forward(); return True
     if text in ("address bar", "focus address bar", "go to address bar", "url bar"):
         do_browser_address(); return True
+    # ----- focused window switching: "go to X window" / "existing X window" -----
+    # Trilingual (English / Hinglish / Devanagari). Must precede browser "go to"
+    # navigation so "go to chrome window" focuses Chrome instead of opening a URL.
+    m = re.match(r"^existing\s+(?:the\s+|my\s+|current\s+|open\s+)?(.+)$", text)
+    if m:
+        target = re.sub(r"\s+windows?$", "", m.group(1).strip()).strip()
+        target = re.sub(r"^(?:the|my)\s+", "", target).strip()
+        if target and target not in ("window", "windows", "it", "this", "that"):
+            do_open(target)
+            return True
+    m = re.match(r"^(?:go to|goto|switch to|show|focus)(?:\s+the|\s+my|\s+current)?\s+(.+?)\s+windows?$", text)
+    if m:
+        target = re.sub(r"^(?:the|my)\s+", "", m.group(1).strip()).strip()
+        if target:
+            do_open(target)
+            return True
+    m = re.match(
+        r"^(?:kripya\s+|zara\s+)?(.+?)\s*(?:window|khidki|vindo)"
+        r"(?:\s*(?:kholo|kholiye|khol\s*do|par\s*jao|dikhao|lao|chalu\s*karo))?$",
+        text, re.IGNORECASE,
+    )
+    if m:
+        target = m.group(1).strip()
+        if target and not any(k in target.lower() for k in ("chat", "whatsapp", "video", "tab", "song", "result")):
+            resolved = resolve_app_name(target) or resolve_app_name(target, fuzzy=True) or target
+            do_open(resolved)
+            return True
+    m = re.match(
+        r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(.+?)\s*(?:विंडो|खिड़की)"
+        r"(?:\s*(?:खोलो|खोलिए|पर\s*जाओ|दिखाओ|चालू\s*करो))?$",
+        text,
+    )
+    if m:
+        target = m.group(1).strip()
+        if target:
+            resolved = resolve_app_name(target) or resolve_app_name(target, fuzzy=True) or target
+            do_open(resolved)
+            return True
     m = re.match(r"^(go to|navigate to|visit|open url|open website|open site)\s+(.+)", text)
     if m:
         do_browser_go(m.group(2)); return True
