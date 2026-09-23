@@ -73,7 +73,8 @@ _KNOWN_VERBS = ["type", "press", "open", "close", "move", "click", "scroll",
                 "forward", "switch", "minimize", "maximize", "lock", "find",
                 "launch", "start", "run", "visit", "stop", "quit", "exit",
                 "shutdown", "restart", "reboot", "sleep", "kill", "terminate",
-                "choose", "select", "pick", "terminal", "powershell", "cmd", "shell", "execute"]
+                "choose", "select", "pick", "terminal", "powershell", "cmd", "shell", "execute",
+                "quieter", "louder"]
 _KNOWN_KEYS = ["enter", "tab", "escape", "space", "backspace", "delete",
                "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
                "windows", "alt", "ctrl", "shift",
@@ -3292,13 +3293,13 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         do_system("snap_right"); return True
     if text in ("show desktop", "desktop", "go to desktop", "minimize all"):
         do_system("show_desktop"); return True
-    if text in ("take screenshot", "screenshot", "capture screen", "screen capture"):
+    if text in ("take screenshot", "screenshot", "screen shot", "capture screen", "screen capture"):
         do_screenshot(); return True
-    if text in ("volume up", "louder", "turn it up"):
+    if text in ("volume up", "louder", "turn it up") or "volume up" in text:
         do_system("vol_up"); return True
-    if text in ("volume down", "quieter", "turn it down"):
+    if text in ("volume down", "quieter", "turn it down") or "volume down" in text:
         do_system("vol_down"); return True
-    if text in ("mute", "unmute", "silence"):
+    if text in ("mute", "unmute", "silence") or text.endswith("mute"):
         do_system("mute"); return True
 
     # press: "press enter", "press ctrl c", "hit backspace"
@@ -3338,8 +3339,8 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         do_scroll(m.group(1)); return True
 
     # open: "open notepad", "launch chrome", "start calculator"
-    # (folders first: "open downloads" -> folder, not app)
-    m = re.match(r"^open\s+(downloads|documents|desktop|pictures|music|videos|home|recycle bin)(\s+folder)?$", text)
+    # (folders first: "open downloads" / "show downloads" / "downloads" -> folder, not app)
+    m = re.match(r"^(?:open\s+|show\s+)?(downloads|documents|desktop|pictures|music|videos|home|recycle bin)(\s+folder)?$", text)
     if m:
         do_open_folder(m.group(1)); return True
     m = re.match(r"^(open|launch|start)\s+(.+)", text)
@@ -3410,8 +3411,6 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     # ----- browser -----
     if text in ("new tab", "open new tab", "browser new tab"):
         do_browser_new_tab(); return True
-    if text in ("close tab", "close this tab", "browser close tab"):
-        do_browser_close_tab(); return True
     if text in ("reopen tab", "restore tab", "reopen closed tab"):
         do_browser_reopen_tab(); return True
     if text in ("next tab", "switch tab", "next browser tab"):
@@ -3463,9 +3462,6 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     if text in ("history", "show history", "browser history"):
         print("[melody] browser: history (ctrl+h)")
         pyautogui.hotkey("ctrl", "h"); return True
-    if text in ("downloads", "show downloads", "browser downloads"):
-        print("[melody] browser: downloads (ctrl+j)")
-        pyautogui.hotkey("ctrl", "j"); return True
     if text in ("fullscreen", "toggle fullscreen", "full screen"):
         print("[melody] browser: fullscreen (f11)")
         pyautogui.press("f11"); return True
@@ -3475,14 +3471,6 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         pyautogui.hotkey("ctrl", "f")
         pyautogui.typewrite(m.group(1).strip(), interval=0.01)
         return True
-    if text in ("screenshot", "take screenshot", "screen shot"):
-        do_screenshot(); return True
-    if "volume up" in text or text == "louder":
-        do_press("volumeup"); return True
-    if "volume down" in text or text == "quieter":
-        do_press("volumedown"); return True
-    if "mute" in text:
-        do_press("volumemute"); return True
 
     if text in ("open", "launch", "start"):
         ask_user("What would you like me to open?", context="open_target")

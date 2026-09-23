@@ -1789,6 +1789,31 @@ class ClosedLoopVerificationTests(unittest.TestCase):
             for call in mock_say.call_args_list:
                 self.assertNotIn("updated for next time", str(call))
 
+    def test_deduplicated_handlers_screenshot_volume_downloads(self):
+        with patch.object(actions, "do_screenshot", return_value=True) as mock_shot:
+            self.assertTrue(actions.parse_and_run("screenshot"))
+            self.assertTrue(actions.parse_and_run("take screenshot"))
+            self.assertTrue(actions.parse_and_run("screen shot"))
+            self.assertEqual(mock_shot.call_count, 3)
+
+        with patch.object(actions, "do_system", return_value=True) as mock_sys:
+            self.assertTrue(actions.parse_and_run("volume up"))
+            mock_sys.assert_called_with("vol_up")
+            self.assertTrue(actions.parse_and_run("louder"))
+            mock_sys.assert_called_with("vol_up")
+            self.assertTrue(actions.parse_and_run("volume down"))
+            mock_sys.assert_called_with("vol_down")
+            self.assertTrue(actions.parse_and_run("quieter"))
+            mock_sys.assert_called_with("vol_down")
+            self.assertTrue(actions.parse_and_run("mute"))
+            mock_sys.assert_called_with("mute")
+
+        with patch.object(actions, "do_open_folder", return_value=True) as mock_folder:
+            self.assertTrue(actions.parse_and_run("open downloads"))
+            mock_folder.assert_called_with("downloads")
+            self.assertTrue(actions.parse_and_run("downloads"))
+            mock_folder.assert_called_with("downloads")
+
 
 if __name__ == "__main__":
     unittest.main()
