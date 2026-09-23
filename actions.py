@@ -823,6 +823,64 @@ def do_gemini_screen_click(target: str) -> bool:
         print(f"[melody] [gemini-vision] click error: {e}")
         return False
 
+
+# ---------- video editor & color grading automation ----------
+
+def do_video_edit(action: dict) -> bool:
+    """Execute video editor actions (cuts, zooms, markers, workspace page switches)."""
+    try:
+        import video_editor
+        op = str(action.get("op", "cut")).lower().strip()
+        editor = action.get("editor")
+        if op in ("cut", "split", "razor"):
+            return video_editor.cut_clip(editor=editor)
+        elif op in ("ripple_delete", "delete_gap"):
+            return video_editor.ripple_delete(editor=editor)
+        elif op in ("zoom_in", "zoom_out", "fit", "zoom_fit"):
+            direction = "fit" if "fit" in op else ("out" if "out" in op else "in")
+            return video_editor.timeline_zoom(direction, editor=editor)
+        elif op in ("mark_in", "mark_out"):
+            point = "out" if "out" in op else "in"
+            return video_editor.mark_points(point)
+        elif op in ("next_cut", "prev_cut", "jump_cut"):
+            direction = "prev" if "prev" in op else "next"
+            return video_editor.jump_cut(direction)
+        elif op in ("fullscreen", "cinema", "preview"):
+            return video_editor.toggle_fullscreen_preview(editor=editor)
+        elif op in ("export", "render"):
+            return video_editor.export_media(editor=editor)
+        elif op in ("page", "switch_page"):
+            page = str(action.get("page", "color")).lower()
+            return video_editor.davinci_switch_page(page)
+        elif op in ("add_node", "node"):
+            kind = str(action.get("kind", "serial")).lower()
+            return video_editor.davinci_add_node(kind)
+        elif op in ("bypass", "toggle_grade"):
+            return video_editor.davinci_toggle_bypass()
+        elif op in ("highlight", "qualifier"):
+            return video_editor.davinci_highlight_qualifier()
+        elif op in ("lumetri", "lumetri_color"):
+            return video_editor.premiere_open_lumetri()
+        elif op in ("toggle_fx", "fx"):
+            return video_editor.premiere_toggle_fx()
+        else:
+            return video_editor.cut_clip(editor=editor)
+    except Exception as e:
+        print(f"[melody] video_edit error: {e}")
+        return False
+
+
+def do_color_grade(action: dict) -> bool:
+    """Apply or generate universal 3D .cube color grading LUT."""
+    try:
+        import color_grade
+        look = str(action.get("look", action.get("preset", "teal_orange"))).strip()
+        return color_grade.apply_color_grade(look)
+    except Exception as e:
+        print(f"[melody] color_grade error: {e}")
+        return False
+
+
 # ---------- system / whole computer ----------
 
 def do_power(action: str):
@@ -1455,6 +1513,10 @@ def run_brain_actions(actions):
                     do_gemini_screen_click(target or prompt)
                 else:
                     do_gemini_screen_qa(prompt or None)
+            elif do in ("video_edit", "video_editor", "timeline", "edit_video"):
+                do_video_edit(a)
+            elif do in ("color_grade", "lut", "grade"):
+                do_color_grade(a)
             elif do in ("say", "speak", "feedback"):
                 do_say(str(a.get("text", "")))
             elif do == "ask":
@@ -1673,6 +1735,150 @@ def try_fast_local_intent(text: str, raw: str = None):
     resolved = resolve_app_name(text)
     if resolved:
         do_open(resolved)
+        return True
+
+    # --------------------------------------------------------------------------
+    # VIDEO EDITING & COLOR GRADING SHORTCUTS (Premiere Pro & DaVinci Resolve)
+    # --------------------------------------------------------------------------
+
+    # 1. Cut / Split Clip
+    if re.match(r"^(?:please\s+)?(?:cut\s+(?:the\s+)?clip|split\s+(?:the\s+)?clip|razor\s+cut|cut\s+here|split\s+here|slice\s+clip)$", text, re.IGNORECASE):
+        do_video_edit({"op": "cut"})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:clip\s+cut\s*karo|cut\s*lagao|clip\s+split\s*karo|cut\s*karo|split\s*karo)$", text, re.IGNORECASE):
+        do_video_edit({"op": "cut"})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:क्लिप\s+काटो|कट\s*लगाओ|कट\s*करो|स्प्लिट\s*करो)$", text):
+        do_video_edit({"op": "cut"})
+        return True
+
+    # 2. Ripple Delete / Gap Delete
+    if re.match(r"^(?:please\s+)?(?:ripple\s+delete|delete\s+gap|remove\s+gap|ripple\s+cut)$", text, re.IGNORECASE):
+        do_video_edit({"op": "ripple_delete"})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:ripple\s+delete\s*karo|gap\s+hatao|gap\s+delete\s*karo)$", text, re.IGNORECASE):
+        do_video_edit({"op": "ripple_delete"})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:रिपल\s+डिलीट\s*करो|गैप\s+हटाओ)$", text):
+        do_video_edit({"op": "ripple_delete"})
+        return True
+
+    # 3. Timeline Zoom & Fit
+    if re.match(r"^(?:please\s+)?(?:zoom\s+in\s+timeline|timeline\s+zoom\s+in)$", text, re.IGNORECASE):
+        do_video_edit({"op": "zoom_in"})
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:zoom\s+out\s+timeline|timeline\s+zoom\s+out)$", text, re.IGNORECASE):
+        do_video_edit({"op": "zoom_out"})
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:fit\s+timeline(?:\s+to\s+screen)?|timeline\s+fit)$", text, re.IGNORECASE):
+        do_video_edit({"op": "zoom_fit"})
+        return True
+
+    # 4. Mark In / Mark Out
+    if re.match(r"^(?:please\s+)?(?:mark\s+in|set\s+in\s*point)$", text, re.IGNORECASE):
+        do_video_edit({"op": "mark_in"})
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:mark\s+out|set\s+out\s*point)$", text, re.IGNORECASE):
+        do_video_edit({"op": "mark_out"})
+        return True
+
+    # 5. Jump Cuts (Next / Previous)
+    if re.match(r"^(?:please\s+)?(?:next\s+cut|jump\s+to\s+next\s+cut)$", text, re.IGNORECASE):
+        do_video_edit({"op": "next_cut"})
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:prev(?:ious)?\s+cut|jump\s+to\s+prev(?:ious)?\s+cut)$", text, re.IGNORECASE):
+        do_video_edit({"op": "prev_cut"})
+        return True
+
+    # 6. Fullscreen Cinema Viewer
+    if re.match(r"^(?:please\s+)?(?:cinema\s+viewer|cinema\s+view|toggle\s+cinema\s+viewer|fullscreen\s+preview|full\s+screen\s+preview)$", text, re.IGNORECASE):
+        do_video_edit({"op": "fullscreen"})
+        return True
+
+    # 7. Export / Render Media
+    if re.match(r"^(?:please\s+)?(?:export\s+video|render\s+video|export\s+media|render\s+timeline|open\s+export)$", text, re.IGNORECASE):
+        do_video_edit({"op": "export"})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:video\s+export\s*karo|render\s*karo|export\s*karo)$", text, re.IGNORECASE):
+        do_video_edit({"op": "export"})
+        return True
+
+    # 8. DaVinci Page Navigation
+    m = re.match(r"^(?:please\s+)?(?:switch\s+to|go\s+to|open)\s+(color|edit|cut|fusion|fairlight|audio|deliver|export|media)\s+page(?:\s+in\s+davinci)?$", text, re.IGNORECASE)
+    if m:
+        do_video_edit({"op": "switch_page", "page": m.group(1).lower()})
+        return True
+
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(color|edit|cut|audio|deliver)\s+page\s+(?:kholo|par\s*jao|switch\s*karo)$", text, re.IGNORECASE)
+    if m:
+        do_video_edit({"op": "switch_page", "page": m.group(1).lower()})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:कलर\s+पेज\s*खोलो|एडिट\s+पेज\s*खोलो|डिलीवर\s+पेज\s*खोलो)$", text):
+        page = "color" if "कलर" in text else ("edit" if "एडिट" in text else "deliver")
+        do_video_edit({"op": "switch_page", "page": page})
+        return True
+
+    # 9. DaVinci Color Nodes
+    m = re.match(r"^(?:please\s+)?(?:add\s+)?(?:a\s+)?(serial|parallel|layer|outside)?\s*(?:color\s+)?node$", text, re.IGNORECASE)
+    if m and m.group(0).lower() not in ("node", "node js"):
+        kind = m.group(1).lower() if m.group(1) else "serial"
+        do_video_edit({"op": "add_node", "kind": kind})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:color\s+node|serial\s+node)\s+(?:add\s*karo|banao|jodo)$", text, re.IGNORECASE):
+        do_video_edit({"op": "add_node", "kind": "serial"})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?कलर\s+नोड\s+(?:जोड़ो|बनाओ)$", text):
+        do_video_edit({"op": "add_node", "kind": "serial"})
+        return True
+
+    # 10. Grade Bypass / Before-After Comparison
+    if re.match(r"^(?:please\s+)?(?:toggle\s+grade(?:\s+bypass)?|bypass\s+grade|before\s+after|toggle\s+effects)$", text, re.IGNORECASE):
+        do_video_edit({"op": "bypass"})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:grade\s+band\s*karo|grade\s+toggle\s*karo|before\s+after\s+dikhao)$", text, re.IGNORECASE):
+        do_video_edit({"op": "bypass"})
+        return True
+
+    # 11. Premiere Lumetri Color
+    if re.match(r"^(?:please\s+)?(?:open\s+lumetri(?:\s+color)?|lumetri\s+panel|open\s+color\s+workspace)$", text, re.IGNORECASE):
+        do_video_edit({"op": "lumetri"})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?lumetri(?:\s+color)?\s+(?:kholo|open\s*karo)$", text, re.IGNORECASE):
+        do_video_edit({"op": "lumetri"})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?लुमेट्री\s*(?:कलर)?\s*खोलो$", text):
+        do_video_edit({"op": "lumetri"})
+        return True
+
+    # 12. Universal 3D .cube Color LUT Presets
+    m = re.match(r"^(?:please\s+)?(?:apply|generate|create)\s+(teal\s+and\s+orange|warm\s+vintage|vintage|moody(?:\s+dark)?|black\s+and\s+white|bw|clean(?:\s+rec709)?)\s+(?:lut|color\s+grade|look)$", text, re.IGNORECASE)
+    if m:
+        do_color_grade({"look": m.group(1).lower()})
+        return True
+
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(teal\s+and\s+orange|vintage|moody|bw|black\s+and\s+white|cinematic)\s+lut\s+(?:lagao|banao|apply\s*karo|generate\s*karo)$", text, re.IGNORECASE)
+    if m:
+        do_color_grade({"look": m.group(1).lower()})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:सिनेमैटिक|विंटेज|टील\s+ऑरेंज)\s+लट\s+(?:बनाओ|लगाओ)$", text):
+        look = "warm_vintage" if "विंटेज" in text else "teal_orange"
+        do_color_grade({"look": look})
         return True
 
     m = re.match(r"^(?:bring up|fire up|open up|pull up|show me)\s+(.+)$", text)
@@ -1906,11 +2112,6 @@ def try_fast_local_intent(text: str, raw: str = None):
 
     if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:स्क्रीन\s+पर\s+क्या\s+है|स्क्रीन\s+पर\s+क्या\s+चल\s*रहा\s*है|स्क्रीन\s+देखकर\s*बताओ)$", text):
         do_gemini_screen_qa("स्क्रीन पर क्या दिख रहा है संक्षेप में बताइए।")
-        return True
-
-    m = re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?स्क्रीन\s+देखकर\s*बताओ\s+(.+)$", text)
-    if m:
-        do_gemini_screen_qa(m.group(1).strip())
         return True
 
     return None

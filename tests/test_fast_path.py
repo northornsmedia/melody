@@ -1,7 +1,7 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 import actions
 import brain
@@ -702,6 +702,154 @@ class GeminiVisionTests(unittest.TestCase):
             self.assertIsNotNone(res)
             self.assertEqual(res["choices"][0]["message"]["content"], "fallback success")
             self.assertNotIn("providerOptions", body_dict)
+
+
+class VideoEditorTests(unittest.TestCase):
+    """Hermetic tests for Adobe Premiere and DaVinci Resolve shortcuts & universal LUT generation."""
+
+    def test_get_active_editor_detection(self):
+        import video_editor
+        import sys
+        
+        # Test Premiere detection
+        mock_win32gui = MagicMock()
+        mock_win32gui.GetForegroundWindow.return_value = 12345
+        mock_win32gui.GetWindowText.return_value = "Adobe Premiere Pro 2024 - Commercial.prproj"
+        with patch.dict(sys.modules, {"win32gui": mock_win32gui}):
+            self.assertEqual(video_editor.get_active_editor(), "premiere")
+
+        # Test DaVinci Resolve detection
+        mock_win32gui.GetWindowText.return_value = "DaVinci Resolve Studio 18.6 - Timeline_1"
+        with patch.dict(sys.modules, {"win32gui": mock_win32gui}):
+            self.assertEqual(video_editor.get_active_editor(), "davinci")
+
+        # Test other app
+        mock_win32gui.GetWindowText.return_value = "Google Chrome"
+        with patch.dict(sys.modules, {"win32gui": mock_win32gui}):
+            self.assertIsNone(video_editor.get_active_editor())
+
+    def test_cut_clip_context_awareness(self):
+        import video_editor
+        with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
+            # Premiere context: Ctrl+K
+            video_editor.cut_clip(editor="premiere")
+            mock_hotkey.assert_called_with("ctrl", "k")
+
+            # DaVinci context: Ctrl+B
+            video_editor.cut_clip(editor="davinci")
+            mock_hotkey.assert_called_with("ctrl", "b")
+
+    def test_ripple_delete_context_awareness(self):
+        import video_editor
+        with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
+            # Premiere: Shift+Delete
+            video_editor.ripple_delete(editor="premiere")
+            mock_hotkey.assert_called_with("shift", "delete")
+
+            # DaVinci: Shift+Backspace
+            video_editor.ripple_delete(editor="davinci")
+            mock_hotkey.assert_called_with("shift", "backspace")
+
+    def test_davinci_page_navigation(self):
+        import video_editor
+        with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
+            video_editor.davinci_switch_page("color")
+            mock_hotkey.assert_called_with("shift", "6")
+
+            video_editor.davinci_switch_page("edit")
+            mock_hotkey.assert_called_with("shift", "4")
+
+            video_editor.davinci_switch_page("deliver")
+            mock_hotkey.assert_called_with("shift", "8")
+
+    def test_davinci_nodes_and_bypass(self):
+        import video_editor
+        with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
+            video_editor.davinci_add_node("serial")
+            mock_hotkey.assert_called_with("alt", "s")
+
+            video_editor.davinci_add_node("parallel")
+            mock_hotkey.assert_called_with("alt", "p")
+
+            video_editor.davinci_toggle_bypass()
+            mock_hotkey.assert_called_with("shift", "d")
+
+    def test_premiere_lumetri_workspace(self):
+        import video_editor
+        with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
+            video_editor.premiere_open_lumetri()
+            mock_hotkey.assert_called_with("alt", "shift", "3")
+
+    def test_universal_3d_cube_lut_generator(self):
+        import color_grade
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".cube", delete=False) as tf:
+            temp_lut = tf.name
+
+        try:
+            path = color_grade.generate_cube_lut(preset="teal_orange", size=17, output_path=temp_lut)
+            self.assertTrue(os.path.exists(path))
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("LUT_3D_SIZE 17", content)
+            self.assertIn("TITLE", content)
+            # 17^3 = 4913 data points + 5 header lines
+            lines = [l.strip() for l in content.strip().split("\n") if l.strip() and not l.startswith("#") and not l.startswith("LUT_") and not l.startswith("TITLE")]
+            self.assertEqual(len(lines), 17 * 17 * 17)
+            # Verify RGB values are floats between 0 and 1
+            first_vals = list(map(float, lines[0].split()))
+            self.assertEqual(len(first_vals), 3)
+            self.assertTrue(all(0.0 <= v <= 1.0 for v in first_vals))
+        finally:
+            if os.path.exists(temp_lut):
+                try:
+                    os.remove(temp_lut)
+                except Exception:
+                    pass
+
+    def test_fast_local_video_and_color_routing(self):
+        with patch("actions.do_video_edit", return_value=True) as mock_edit, \
+                patch("actions.do_color_grade", return_value=True) as mock_color:
+            
+            # English editing
+            self.assertTrue(actions.try_fast_local_intent("cut clip"))
+            mock_edit.assert_called_with({"op": "cut"})
+
+            self.assertTrue(actions.try_fast_local_intent("ripple delete"))
+            mock_edit.assert_called_with({"op": "ripple_delete"})
+
+            self.assertTrue(actions.try_fast_local_intent("switch to color page"))
+            mock_edit.assert_called_with({"op": "switch_page", "page": "color"})
+
+            self.assertTrue(actions.try_fast_local_intent("add color node"))
+            mock_edit.assert_called_with({"op": "add_node", "kind": "serial"})
+
+            self.assertTrue(actions.try_fast_local_intent("open lumetri color"))
+            mock_edit.assert_called_with({"op": "lumetri"})
+
+            self.assertTrue(actions.try_fast_local_intent("apply teal and orange lut"))
+            mock_color.assert_called_with({"look": "teal and orange"})
+
+            # Hinglish editing
+            self.assertTrue(actions.try_fast_local_intent("clip cut karo"))
+            self.assertTrue(actions.try_fast_local_intent("gap hatao"))
+            self.assertTrue(actions.try_fast_local_intent("color page kholo"))
+            self.assertTrue(actions.try_fast_local_intent("color node add karo"))
+            self.assertTrue(actions.try_fast_local_intent("teal and orange lut banao"))
+
+            # Devanagari editing
+            self.assertTrue(actions.try_fast_local_intent("क्लिप काटो"))
+            self.assertTrue(actions.try_fast_local_intent("कलर पेज खोलो"))
+            self.assertTrue(actions.try_fast_local_intent("सिनेमैटिक लट बनाओ"))
+
+    def test_run_brain_actions_video_dispatch(self):
+        with patch.object(actions, "do_video_edit", return_value=True) as mock_edit, \
+                patch.object(actions, "do_color_grade", return_value=True) as mock_color:
+            self.assertTrue(actions.run_brain_actions([{"do": "video_edit", "op": "cut"}]))
+            mock_edit.assert_called_once_with({"do": "video_edit", "op": "cut"})
+
+            self.assertTrue(actions.run_brain_actions([{"do": "color_grade", "look": "warm_vintage"}]))
+            mock_color.assert_called_once_with({"do": "color_grade", "look": "warm_vintage"})
 
 
 if __name__ == "__main__":
