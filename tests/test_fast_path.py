@@ -43,6 +43,9 @@ def setUpModule():
         if hasattr(actions.pyautogui, method):
             _MODULE_PATCHERS.append(patch.object(actions.pyautogui, method, side_effect=_block(f"pyautogui.{method}")))
 
+    # 6. Mock clocks / time.sleep: eliminate artificial delays in unit tests
+    _MODULE_PATCHERS.append(patch("time.sleep", return_value=None))
+
     for p in _MODULE_PATCHERS:
         p.start()
 
