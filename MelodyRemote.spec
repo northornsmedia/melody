@@ -42,6 +42,18 @@ hiddenimports = [
     'color_grade',
     'win_ocr',
     'telemetry',
+    'operators',
+    'compound_goals',
+    'powers',
+    'powers.browser',
+    'powers.comms',
+    'powers.creative',
+    'powers.dev',
+    'powers.media',
+    'powers.office',
+    'powers.smart',
+    'powers.system',
+    'powers.windows',
 ]
 
 for pkg in ['customtkinter']:

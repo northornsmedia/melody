@@ -2224,6 +2224,8 @@ _PENDING_QUESTION = None
 _PENDING_CONTEXT = None
 _PENDING_TIME = 0.0
 PENDING_TIMEOUT_SECONDS = 20.0
+_PENDING_POWER = None  # {"power": dict, "slot": str, "params": dict} for slot ask-back
+_PENDING_CANVA = None  # {"dtype": str|None, "dtext": str} for canva ask-back
 
 def ask_user(question: str, context: str = None):
     """Melody asks the user a question and remembers the conversation context."""
@@ -3199,6 +3201,254 @@ def _jev_press(text):
         do_press(rest)
         return True
     return None
+
+
+# ---------- powers dispatcher (111 generic powers in powers/) ----------
+# Fallback-position router: legacy regex paths run first (untouched), then this,
+# then Jev -> brain -> unrecognized. Matches by regex per power; fills required
+# slots via the standard ask_user loop; runs + verifies; speaks short result.
+
+_POWERS_CACHE = None
+
+
+def _load_powers():
+    """Import all powers/* modules once; collect get_powers() rows."""
+    global _POWERS_CACHE
+    if _POWERS_CACHE is not None:
+        return _POWERS_CACHE
+    found = []
+    try:
+        import importlib
+        import pkgutil
+        import powers
+        for m in pkgutil.iter_modules(powers.__path__):
+            try:
+                mod = importlib.import_module("powers." + m.name)
+                rows = getattr(mod, "get_powers", lambda: None)()
+                for p in rows or []:
+                    if isinstance(p, dict) and p.get("id") and callable(p.get("run")):
+                        found.append(p)
+            except Exception as e:
+                print(f"[powers] skip {m.name}: {e}")
+    except Exception as e:
+        print(f"[powers] loader error: {e}")
+    _POWERS_CACHE = found
+    print(f"[powers] loaded {len(_POWERS_CACHE)} powers.")
+    return _POWERS_CACHE
+
+
+def _match_power(text):
+    """First matching (power, params) across all modules, else (None, {})."""
+    for p in _load_powers():
+        phrases = p.get("phrases") or {}
+        for lang in ("en", "hi_roman", "hi_deva"):
+            for pat in phrases.get(lang) or []:
+                try:
+                    m = re.search(pat, text, re.IGNORECASE)
+                except re.error:
+                    continue
+                if m:
+                    try:
+                        params = {k: v for k, v in (m.groupdict() or {}).items()
+                                  if v is not None}
+                    except Exception:
+                        params = {}
+                    return p, params
+    return None, {}
+
+
+def _run_power(power, params):
+    """Slot-fill (ask if required missing) -> run -> verify -> speak. Always True."""
+    slots = power.get("slots") or {}
+    missing = [n for n, s in slots.items()
+               if isinstance(s, dict) and s.get("required") and not params.get(n)]
+    if missing:
+        global _PENDING_POWER
+        name = missing[0]
+        q = slots[name].get("question") or f"What is {name}?"
+        _PENDING_POWER = {"power": power, "slot": name, "params": dict(params)}
+        ask_user(q, context="power_slot")
+        return True
+    try:
+        ok, msg = power["run"](dict(params))
+    except Exception as e:
+        print(f"[powers] {power.get('id')} run error: {e}")
+        speaker.say("That didn't work - " + str(power.get("id", "command")).replace("_", " ") + ".")
+        return True
+    if ok:
+        verify = power.get("verify")
+        if callable(verify):
+            try:
+                if not verify(dict(params)):
+                    print(f"[powers] {power.get('id')} verify failed.")
+                    speaker.say("Hmm, that may not have worked - check it.")
+                    return True
+            except Exception as e:
+                print(f"[powers] verify error: {e}")
+    if msg:
+        speaker.say(str(msg)[:160])
+    elif not ok:
+        speaker.say("That didn't work.")
+    return True
+
+
+def try_powers_dispatcher(text, raw=None):
+    """Route text to a generic power. Returns True if handled, else None."""
+    try:
+        power, params = _match_power(text)
+    except Exception as e:
+        print(f"[powers] match error: {e}")
+        return None
+    if power is None:
+        return None
+    print(f"[powers] {power.get('id')} params={params}")
+    return _run_power(power, params)
+
+
+# ---------- canva autonomous design goal ----------
+# "make a birthday post" -> open Canva -> type/size/text slots -> build -> file.
+# Login wall reuses the login framework (do_canva_login); if login is still
+# pending after that call, we stop honestly and the user re-issues the command.
+# NOTE: operators is imported lazily (it imports actions at top; top-level
+# import here would be circular).
+
+_CANVA_PENDING = None  # {"dtype": str|None, "dtext": str|None}
+
+CANVA_TYPES = {
+    "post": {"query": "instagram post", "size": "1080 x 1080"},
+    "birthday": {"query": "birthday instagram post", "size": "1080 x 1080"},
+    "poster": {"query": "poster", "size": "A4"},
+    "banner": {"query": "banner", "size": "1920 x 1080"},
+    "logo": {"query": "logo", "size": "500 x 500"},
+    "presentation": {"query": "presentation", "size": "1920 x 1080"},
+    "resume": {"query": "resume", "size": "A4"},
+    "card": {"query": "card", "size": "1050 x 600"},
+    "flyer": {"query": "flyer", "size": "A5"},
+}
+
+_CANVA_VERBS_EN = r"(?:make|create|design|build|open)"
+_CANVA_VERBS_HI = r"(?:banao|banado|karo|kholo|banana)"
+_CANVA_VERBS_DEVA = r"(?:बनाओ|बना\s*दो|खोलो|बनाना)"
+
+_CANVA_NOUNS_EN = r"(?:design|poster|banner|logo|presentation|resume|post|card|flyer|birthday\s+post|birthday\s+card)"
+_CANVA_NOUNS_HI = r"(?:design|poster|banner|logo|presentation|resume|post|card)"
+_CANVA_NOUNS_DEVA = r"(?:डिज़ाइन|डिजाइन|पोस्टर|बैनर|लोगो|प्रेजेंटेशन|रिज्यूमे|कार्ड|जन्मदिन\s+कार्ड)"
+
+
+def _parse_canva_goal(text):
+    """Return {dtype|None, dtext|None} if text is a canva-design request, else None."""
+    t = (text or "").strip()
+    if not t or "canva" not in t.lower() and not re.search(
+            r"(?:birthday\s+post|resume|poster|banner\b)", t, re.IGNORECASE):
+        # Still allow bare "make a poster"-style requests (assume Canva).
+        pass
+    m_en = re.search(
+        r"(?:make|create|design|build)\s+(?:me\s+|a\s+|an\s+|this\s+)?"
+        r"(birthday\s+post|birthday\s+card|poster|banner|logo|presentation|resume|post|card|flyer|design)"
+        r"(?:\s+(?:for|of|saying|that\s+says|with\s+text))?\s*(.*)$",
+        t, re.IGNORECASE)
+    m_hi = re.search(
+        r"(birthday\s+post|poster|banner|logo|presentation|resume|post|card|flyer)?\s*"
+        r"(?:banao|banado|karo)\s*(.*)$", t, re.IGNORECASE)
+    m_deva = re.search(r"(?:बनाओ|बना\s*दो)\s*(.*)$", t)
+    dtype, dtext = None, ""
+    matched = False
+    if m_en and (m_en.group(1) or m_en.group(2)):
+        matched = True
+        dtype = (m_en.group(1) or "").strip().lower() or None
+        dtext = (m_en.group(2) or "").strip(" :,-").strip()
+    elif m_hi and (m_hi.group(1) or m_hi.group(2)):
+        matched = True
+        dtype = (m_hi.group(1) or "").strip().lower() or None
+        dtext = (m_hi.group(2) or "").strip(" :,-").strip()
+    elif m_deva and m_deva.group(1).strip():
+        matched = True
+        dtext = m_deva.group(1).strip(" :,-").strip()
+    if not matched:
+        return None
+    if dtype:
+        dtype = {"birthday post": "birthday", "birthday card": "card"}.get(dtype, dtype)
+        if dtype == "design" or dtype not in CANVA_TYPES:
+            dtype = None  # known design intent, type to be asked
+    if dtext and re.search(r"\s+and\s+(open|type|press|close|go|play|search|launch|start|click)\b", dtext, re.IGNORECASE):
+        return None  # multi-goal conjunction: leave to compound dispatch
+    return {"dtype": dtype, "dtext": dtext}
+
+
+def _await_new_download(directory, before, timeout=25.0):
+    import time as _t
+    deadline = _t.monotonic() + max(5.0, timeout)
+    while _t.monotonic() < deadline:
+        try:
+            new = set(os.listdir(directory)) - set(before or set())
+            if new:
+                return sorted(new)[-1]
+        except Exception:
+            pass
+        _t.sleep(1.0)
+    return None
+
+
+def _run_canva_design(dtype, dtext):
+    """Execute the Canva build via generic operators. Always verified/honest."""
+    import operators
+    spec = CANVA_TYPES.get(dtype or "", CANVA_TYPES["post"])
+    res = operators.run_goal({"name": f"canva-{dtype}", "steps": [
+        {"scope": "web", "op": "goto", "target": "canva.com"},
+        {"scope": "web", "op": "wait_text", "target": "Create a design"},
+        {"scope": "web", "op": "click_text", "target": "Create a design"},
+        {"scope": "web", "op": "type_into", "target": "Search", "text": spec["query"]},
+        {"scope": "web", "op": "wait_text", "target": "templates"},
+        {"scope": "web", "op": "click_text", "target": spec["query"]},
+    ]})
+    if not res.get("ok"):
+        speaker.say("Canva got stuck before the template. Check the browser.")
+        return True
+    try:
+        if is_login_wall_present():
+            if not do_canva_login():
+                speaker.say("Canva needs login. Log in, then say it again.")
+                return True
+    except Exception as e:
+        print(f"[canva] login check skipped: {e}")
+    if dtext:
+        operators.run_goal({"name": "canva-text", "steps": [
+            {"scope": "web", "op": "click_text", "target": "Text"},
+            {"scope": "web", "op": "type_into", "target": "", "text": dtext},
+        ]})
+    dl_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+    try:
+        before = set(os.listdir(dl_dir))
+    except Exception:
+        before = set()
+    operators.run_goal({"name": "canva-export", "steps": [
+        {"scope": "web", "op": "click_text", "target": "Share"},
+        {"scope": "web", "op": "click_text", "target": "Download"},
+    ]})
+    got = _await_new_download(dl_dir, before)
+    if got:
+        speaker.say(f"Design downloaded: {got}.")
+    else:
+        speaker.say("Design is ready but the download didn't confirm. Check Canva.")
+    return True
+
+
+def try_canva_goal(text, raw=None):
+    """Route canva-design requests; ask missing slots; run. True or None."""
+    global _PENDING_CANVA
+    parsed = _parse_canva_goal(text)
+    if parsed is None:
+        return None
+    dtype, dtext = parsed.get("dtype"), parsed.get("dtext") or ""
+    if not dtype:
+        _PENDING_CANVA = {"dtype": None, "dtext": dtext}
+        ask_user("What type of design - post, banner, logo, presentation?", context="canva_type")
+        return True
+    if not dtext:
+        _PENDING_CANVA = {"dtype": dtype, "dtext": ""}
+        ask_user("What text should it say?", context="canva_text")
+        return True
+    return _run_canva_design(dtype, dtext)
 
 
 def try_fast_local_intent(text: str, raw: str = None):
@@ -4214,6 +4464,8 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         print(f"[melody] correction error: {e}")
 
     global _PENDING_CONTEXT, _PENDING_QUESTION, _PENDING_TIME
+    global _PENDING_POWER
+    global _PENDING_CANVA
     global _PENDING_APP, _PENDING_LOGIN_SITE, _PENDING_LOGIN_GOAL, _PENDING_LOGIN_METHOD
     global _PENDING_WINDOW_CHOICES, _PENDING_WINDOW_TARGET
 
@@ -4232,6 +4484,8 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
             _PENDING_LOGIN_METHOD = None
             _PENDING_WINDOW_CHOICES = []
             _PENDING_WINDOW_TARGET = ""
+            _PENDING_POWER = None
+            _PENDING_CANVA = None
             print("[melody] pending question cancelled.")
             speaker.say("Cancelled.")
             return _timed_return(True, "regex")
@@ -4241,6 +4495,8 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
             _PENDING_CONTEXT = None
             _PENDING_QUESTION = None
             _PENDING_TIME = 0.0
+            _PENDING_POWER = None
+            _PENDING_CANVA = None
             _PENDING_APP = None
             _PENDING_LOGIN_SITE = None
             _PENDING_LOGIN_GOAL = None
@@ -4270,6 +4526,45 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         _PENDING_QUESTION = None
         _PENDING_TIME = 0.0
         do_browser_search(text)
+        return _timed_return(True, "regex")
+    elif _PENDING_CONTEXT == "canva_type":
+        partial = _PENDING_CANVA or {}
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
+        dtype = (text or "").strip().lower()
+        dtype = {"birthday post": "birthday", "birthday card": "card"}.get(dtype, dtype)
+        if dtype not in CANVA_TYPES:
+            speaker.say("I didn't catch the type - post, banner, logo, or presentation?")
+            _PENDING_CONTEXT = "canva_type"
+            _PENDING_TIME = time.time()
+            return _timed_return(True, "regex")
+        _PENDING_CANVA = {"dtype": dtype, "dtext": partial.get("dtext") or ""}
+        if not _PENDING_CANVA["dtext"]:
+            ask_user("What text should it say?", context="canva_text")
+            return _timed_return(True, "regex")
+        _PENDING_CANVA = None
+        return _run_canva_design(dtype, partial.get("dtext") or "")
+    elif _PENDING_CONTEXT == "canva_text":
+        partial = _PENDING_CANVA or {}
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
+        _PENDING_CANVA = None
+        dtype = (partial.get("dtype") or "post")
+        # Preserve the user's original casing/punctuation for dictated text.
+        dtext_raw = _WAKE_PREFIX_RE.sub("", raw).strip("?!.,;:\"'").strip() or text
+        return _run_canva_design(dtype, dtext_raw)
+    elif _PENDING_CONTEXT == "power_slot":
+        pending = _PENDING_POWER
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
+        _PENDING_POWER = None
+        if isinstance(pending, dict) and isinstance(pending.get("power"), dict):
+            power, params = pending["power"], dict(pending.get("params") or {})
+            params[pending.get("slot") or "value"] = text
+            _run_power(power, params)
         return _timed_return(True, "regex")
     elif _PENDING_CONTEXT == "copy_target":
         _PENDING_CONTEXT = None
@@ -4444,6 +4739,17 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     if try_macro(text):
         SESSION.update(raw=raw)
         return _timed_return(True, "macro")
+
+    # Canva autonomous design goal: specific beats generic, so this runs before
+    # compound dispatch (which would otherwise split "make a poster" into asks).
+    t_canva = time.perf_counter()
+    try:
+        canva_handled = try_canva_goal(text, raw)
+    except Exception as e:
+        print(f"[canva] goal error: {e}")
+        canva_handled = None
+    if canva_handled:
+        return _timed_return(True, "canva", t_canva)
 
     # Verified compound multi-app goals (generic run_goal plans, no per-app
     # handlers). Tried before loose splitting so OPEN-AND-TYPE / SELECT-RANGE /
@@ -4863,6 +5169,15 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     fast_routed = try_fast_local_intent(text, raw)
     if fast_routed is not None:
         return _timed_return(fast_routed, "fast-local")
+
+    t_powers = time.perf_counter()
+    try:
+        powers_handled = try_powers_dispatcher(text, raw)
+    except Exception as e:
+        print(f"[powers] dispatcher error: {e}")
+        powers_handled = None
+    if powers_handled:
+        return _timed_return(True, "powers", t_powers)
 
     t_jev = time.perf_counter()
     routed = try_jev_router(text, raw)

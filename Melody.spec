@@ -54,6 +54,18 @@ hiddenimports = [
     'faster_whisper',
     'ctranslate2',
     'vosk',
+    'operators',
+    'compound_goals',
+    'powers',
+    'powers.browser',
+    'powers.comms',
+    'powers.creative',
+    'powers.dev',
+    'powers.media',
+    'powers.office',
+    'powers.smart',
+    'powers.system',
+    'powers.windows',
 ]
 
 for pkg in ['customtkinter', 'faster_whisper', 'ctranslate2', 'sounddevice', '_sounddevice_data', 'vosk']:
