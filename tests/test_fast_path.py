@@ -75,6 +75,16 @@ def tearDownModule():
         except Exception:
             pass
     _MODULE_PATCHERS.clear()
+    # Teardown sweep for any lingering stray live-test processes
+    try:
+        import subprocess
+        subprocess.run(
+            ["taskkill", "/f", "/im", "notepad.exe", "/im", "calc.exe"],
+            capture_output=True,
+            timeout=2,
+        )
+    except Exception:
+        pass
 
 
 class AppResolutionTests(unittest.TestCase):
@@ -1813,6 +1823,31 @@ class ClosedLoopVerificationTests(unittest.TestCase):
             mock_folder.assert_called_with("downloads")
             self.assertTrue(actions.parse_and_run("downloads"))
             mock_folder.assert_called_with("downloads")
+
+    def test_browser_downloads_never_reaches_network(self):
+        with patch.object(actions, "do_browser_downloads", return_value=True) as mock_b_dl, \
+             patch("actions.try_brain") as mock_brain, \
+             patch("actions.try_jev_router") as mock_jev:
+            self.assertTrue(actions.parse_and_run("browser downloads"))
+            self.assertEqual(mock_b_dl.call_count, 1)
+            mock_brain.assert_not_called()
+            mock_jev.assert_not_called()
+
+            self.assertTrue(actions.parse_and_run("show browser downloads"))
+            self.assertEqual(mock_b_dl.call_count, 2)
+            mock_brain.assert_not_called()
+            mock_jev.assert_not_called()
+
+        with patch.object(actions, "do_open_folder", return_value=True) as mock_folder, \
+             patch.object(actions, "do_browser_downloads") as mock_b_dl:
+            self.assertTrue(actions.parse_and_run("downloads"))
+            mock_folder.assert_called_once_with("downloads")
+            mock_b_dl.assert_not_called()
+
+    def test_run_brain_browser_handles_downloads_op(self):
+        with patch.object(actions, "do_browser_downloads", return_value=True) as mock_b_dl:
+            actions._run_brain_browser({"op": "downloads"})
+            mock_b_dl.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -176,7 +176,7 @@ REGISTRY.register(Capability(
 
 REGISTRY.register(Capability(
     name="browser",
-    description='{"do":"browser","op":"new_tab|close_tab|reopen_tab|next_tab|prev_tab|refresh|back|forward|address|zoom_in|zoom_out|go|search|find|switch_tab","arg":"<url/query>"} — browser controls',
+    description='{"do":"browser","op":"new_tab|close_tab|reopen_tab|next_tab|prev_tab|refresh|back|forward|address|downloads|zoom_in|zoom_out|go|search|find|switch_tab","arg":"<url/query>"} — browser controls',
     schema={"op": {"type": str, "required": True}, "arg": {"type": str, "required": False}},
     handler_name="_run_brain_browser",
     category="browser",

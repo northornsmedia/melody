@@ -1677,6 +1677,14 @@ def do_browser_address():
     pyautogui.hotkey("ctrl", "l")
     return True
 
+def do_browser_downloads():
+    if not ensure_browser_focus():
+        return False
+    print("[melody] browser: downloads (ctrl+j)")
+    pyautogui.hotkey("ctrl", "j")
+    return True
+
+
 def do_browser_go(url_text: str):
     url = ensure_url(url_text)
     if not url:
@@ -2011,6 +2019,8 @@ def _run_brain_browser(a):
         do_browser_zoom("out")
     elif op in ("switch_tab", "tab"):
         do_browser_switch_tab(arg)
+    elif op in ("downloads", "browser_downloads"):
+        do_browser_downloads()
     else:
         raise ValueError(f"unknown browser op {op!r}")
 
@@ -3339,7 +3349,9 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         do_scroll(m.group(1)); return True
 
     # open: "open notepad", "launch chrome", "start calculator"
-    # (folders first: "open downloads" / "show downloads" / "downloads" -> folder, not app)
+    # (folders first: "open downloads" / "show downloads" / "downloads" -> folder, not app; "browser downloads" -> Ctrl+J)
+    if text in ("browser downloads", "show browser downloads", "browser download", "open browser downloads"):
+        do_browser_downloads(); return True
     m = re.match(r"^(?:open\s+|show\s+)?(downloads|documents|desktop|pictures|music|videos|home|recycle bin)(\s+folder)?$", text)
     if m:
         do_open_folder(m.group(1)); return True
@@ -3462,6 +3474,8 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     if text in ("history", "show history", "browser history"):
         print("[melody] browser: history (ctrl+h)")
         pyautogui.hotkey("ctrl", "h"); return True
+    if text in ("browser downloads", "show browser downloads", "browser download", "open browser downloads"):
+        do_browser_downloads(); return True
     if text in ("fullscreen", "toggle fullscreen", "full screen"):
         print("[melody] browser: fullscreen (f11)")
         pyautogui.press("f11"); return True
