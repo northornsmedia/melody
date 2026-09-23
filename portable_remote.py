@@ -12,6 +12,21 @@ import platform
 import sys
 import threading
 import time
+
+# Console attach shim for frozen GUI exes: enables CLI flags/redirection and safe stdout
+if sys.stdout is None or sys.stderr is None:
+    try:
+        if ctypes.windll.kernel32.AttachConsole(-1):
+            if sys.stdout is None:
+                sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace")
+            if sys.stderr is None:
+                sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    if sys.stdout is None:
+        sys.stdout = io.StringIO()
+    if sys.stderr is None:
+        sys.stderr = io.StringIO()
 import urllib.request
 import webbrowser
 import winreg
@@ -397,6 +412,16 @@ class MelodyRemoteApp:
         self.root.destroy()
 
 
+def launch_remote_gui():
+    _enable_high_dpi()
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme("blue")
+    root = ctk.CTk()
+    _enable_dark_title_bar(root)
+    app = MelodyRemoteApp(root)
+    root.mainloop()
+
+
 def main():
     test_cmd = os.environ.get("MELODY_TEST_CMD")
     test_cmd_idx = -1
@@ -410,33 +435,15 @@ def main():
 
     if test_cmd:
         cmd = test_cmd.strip()
-        log_path = r"c:\Users\User\melody\smoke_test_result.txt"
-        def _write_log(txt):
-            try:
-                with open(log_path, "a", encoding="utf-8") as f:
-                    f.write(txt + "\n")
-                    f.flush()
-            except Exception:
-                pass
-
-        _write_log(f"[smoke-test] ENTERED test_cmd={cmd!r} argv={sys.argv!r}")
         try:
             import actions
             res = actions.parse_and_run(cmd)
-            _write_log(f"[smoke-test] command={cmd!r} result={res}")
             code = 0 if res else 1
-        except Exception as e:
-            _write_log(f"[smoke-test] exception={e!r}")
+        except Exception:
             code = 2
         os._exit(code)
 
-    _enable_high_dpi()
-    ctk.set_appearance_mode("dark")
-    ctk.set_default_color_theme("blue")
-    root = ctk.CTk()
-    _enable_dark_title_bar(root)
-    app = MelodyRemoteApp(root)
-    root.mainloop()
+    launch_remote_gui()
 
 
 if __name__ == "__main__":

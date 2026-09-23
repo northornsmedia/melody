@@ -163,7 +163,12 @@ def resolve_app_name(name: str, fuzzy: bool = False):
     if not fuzzy:
         return None
     if query not in _APP_FUZZY_CACHE:
-        all_choices = list(APP_MAP.keys()) + list(_SYSTEM_SHORTCUTS.keys())
+        # Prioritize real apps and system shortcuts over text/doc shortcuts (e.g. WhatsNew.txt)
+        filtered_app_keys = [
+            k for k, v in APP_MAP.items()
+            if not str(v).lower().endswith((".txt", ".chm", ".log", ".md", ".pdf", ".rtf"))
+        ]
+        all_choices = filtered_app_keys + list(_SYSTEM_SHORTCUTS.keys())
         matches = _difflib.get_close_matches(query, all_choices, n=1, cutoff=0.65)
         _APP_FUZZY_CACHE[query] = matches[0] if matches else None
     return _APP_FUZZY_CACHE[query]
@@ -437,9 +442,8 @@ def do_open(app_name: str) -> bool:
     if not app_name:
         print("[melody] open what?")
         return False
-    # remove filler words
-    for filler in ["application", "app", "program", "please", "for me"]:
-        app_name = app_name.replace(filler, "").strip()
+    # remove filler words with word boundaries so 'whatsapp' doesn't become 'whats'!
+    app_name = re.sub(r"\b(?:application|program|please|for me|app)\b", "", app_name, flags=re.IGNORECASE).strip()
     # strip conversational suffixes like "which is already opened"
     app_name = re.sub(r"\b(?:which\s+is\s+|that\s+is\s+|already\s+)?opened?\b", "", app_name).strip()
     app_name = re.sub(r"^the\s+", "", app_name).strip()
@@ -452,11 +456,18 @@ def do_open(app_name: str) -> bool:
     if app_name in _SYSTEM_SHORTCUTS:
         speaker.say(f"Opening {app_name}")
         cmd = _SYSTEM_SHORTCUTS[app_name]
-        if cmd.endswith(":") or cmd.startswith("shell:"):
-            os.startfile(cmd)
-        else:
-            subprocess.Popen(f'start "" "{cmd}"', shell=True)
-        return True
+        try:
+            if cmd.endswith(":") or cmd.startswith("shell:"):
+                os.startfile(cmd)
+            else:
+                subprocess.Popen(f'start "" "{cmd}"', shell=True)
+            return True
+        except Exception as e:
+            print(f"[melody] shortcut {app_name} failed ({e}), checking web fallback...")
+            if app_name in _WEB_DOMAINS:
+                webbrowser.open(_WEB_DOMAINS[app_name])
+                return True
+            return False
 
     # 2. Check known web destinations or URLs
     if app_name in _WEB_DOMAINS:
@@ -940,7 +951,329 @@ def do_gemini_screen_click(target: str) -> bool:
         return True
     except Exception as e:
         print(f"[melody] [gemini-vision] click error: {e}")
-        return False
+
+def do_youtube_or_screen_select(ordinal: str, target: str = None) -> bool:
+    """Select and click an ordinal video or result on YouTube / active window."""
+    ordinal = str(ordinal).lower().strip()
+    if not target:
+        target = f"the {ordinal} video card or thumbnail on screen"
+
+    # 1. Focus YouTube / Chrome / browser if not already focused
+    if not is_youtube_focused():
+        if not activate_app_window("youtube") and not activate_app_window("chrome") and not activate_app_window("edge"):
+            pass
+    time.sleep(0.2)
+
+    # 2. Try Gemini Vision grounding
+    try:
+        if do_gemini_screen_click(target):
+            return True
+    except Exception as e:
+        print(f"[melody] [vision-select] gemini screen click note: {e}")
+
+    # 3. Deterministic calibrated screen fallback for YouTube / search results
+    ordinal_map = {
+        "first": 0, "1st": 0, "top": 0, "latest": 0, "pehla": 0, "1": 0,
+        "second": 1, "2nd": 1, "dusra": 1, "2": 1,
+        "third": 2, "3rd": 2, "teesra": 2, "3": 2,
+        "fourth": 3, "4th": 3, "chautha": 3, "4": 3,
+        "fifth": 4, "5th": 4, "panchwa": 4, "5": 4,
+        "sixth": 5, "6th": 5, "last": 4,
+    }
+    idx = ordinal_map.get(ordinal, 0)
+    sw, sh = pyautogui.size()
+    base_x = int(sw * 0.38)
+    base_y = int(sh * 0.28) + idx * int(sh * 0.20)
+    click_y = min(base_y, sh - 80)
+    print(f"[melody] [ordinal-fallback] clicking calculated {ordinal} video position at ({base_x}, {click_y})")
+    speaker.say(f"Opening the {ordinal} video")
+    pyautogui.click(base_x, click_y)
+    return True
+
+
+# ---------- MS Paint & Canvas Drawing Automation ----------
+
+def get_paint_canvas_center() -> tuple:
+    """Find MS Paint window and compute the center coordinates of its drawing canvas."""
+    try:
+        import pygetwindow as gw
+        for w in gw.getAllWindows():
+            if "paint" in (w.title or "").lower():
+                cx = w.left + max(200, w.width // 2)
+                cy = w.top + 160 + max(100, (w.height - 160) // 2)
+                return cx, cy
+    except Exception:
+        pass
+    sw, sh = pyautogui.size()
+    return sw // 2, (sh // 2) + 50
+
+
+def draw_stroke_path(points: list, step_delay: float = 0.012):
+    """Draw a continuous stroke through a list of (x, y) coordinates."""
+    if not points or len(points) < 2:
+        return
+    pyautogui.moveTo(points[0][0], points[0][1])
+    time.sleep(0.04)
+    pyautogui.mouseDown(button="left")
+    try:
+        for pt in points[1:]:
+            pyautogui.moveTo(pt[0], pt[1], duration=step_delay)
+    finally:
+        pyautogui.mouseUp(button="left")
+        time.sleep(0.04)
+
+
+def generate_strokes(subject: str, cx: int, cy: int) -> list:
+    """Generate vector stroke paths for common subjects centered at (cx, cy)."""
+    import math
+    sub = subject.lower().strip()
+    strokes = []
+
+    if any(k in sub for k in ("rocket", "spacecraft", "missile", "shuttle")):
+        # Fuselage (capsule body + nose cone)
+        fuselage = [
+            (cx - 30, cy + 60),
+            (cx - 30, cy - 35),
+            (cx, cy - 110),       # Pointy nose cone tip
+            (cx + 30, cy - 35),
+            (cx + 30, cy + 60),
+            (cx - 30, cy + 60),   # Bottom base
+        ]
+        strokes.append(fuselage)
+
+        # Left Swept-back Fin
+        left_fin = [
+            (cx - 30, cy + 15),
+            (cx - 65, cy + 70),
+            (cx - 30, cy + 55),
+        ]
+        strokes.append(left_fin)
+
+        # Right Swept-back Fin
+        right_fin = [
+            (cx + 30, cy + 15),
+            (cx + 65, cy + 70),
+            (cx + 30, cy + 55),
+        ]
+        strokes.append(right_fin)
+
+        # Central Porthole Window (circular ring)
+        porthole = []
+        r = 15
+        cy_port = cy - 15
+        for deg in range(0, 361, 45):
+            rad = math.radians(deg)
+            porthole.append((int(cx + r * math.cos(rad)), int(cy_port + r * math.sin(rad))))
+        strokes.append(porthole)
+
+        # Rocket Engine Nozzle & Exhaust Flames
+        flames = [
+            (cx - 18, cy + 60),
+            (cx - 10, cy + 95),   # Left flame tip
+            (cx, cy + 75),        # Center notch
+            (cx + 10, cy + 95),   # Right flame tip
+            (cx + 18, cy + 60),
+        ]
+        strokes.append(flames)
+
+    elif "star" in sub:
+        # 5-pointed star
+        star_pts = []
+        r_outer, r_inner = 60, 25
+        for i in range(11):
+            angle_deg = -90 + i * 36
+            rad = math.radians(angle_deg)
+            r = r_outer if i % 2 == 0 else r_inner
+            star_pts.append((int(cx + r * math.cos(rad)), int(cy + r * math.sin(rad))))
+        strokes.append(star_pts)
+
+    elif any(k in sub for k in ("house", "home", "ghor", "ghar", "building")):
+        # House square base
+        strokes.append([
+            (cx - 60, cy + 60),
+            (cx - 60, cy - 10),
+            (cx + 60, cy - 10),
+            (cx + 60, cy + 60),
+            (cx - 60, cy + 60),
+        ])
+        # Roof triangle
+        strokes.append([
+            (cx - 75, cy - 10),
+            (cx, cy - 70),
+            (cx + 75, cy - 10),
+        ])
+        # Door
+        strokes.append([
+            (cx - 18, cy + 60),
+            (cx - 18, cy + 20),
+            (cx + 18, cy + 20),
+            (cx + 18, cy + 60),
+        ])
+        # Window
+        strokes.append([
+            (cx - 45, cy + 15),
+            (cx - 45, cy - 2),
+            (cx - 28, cy - 2),
+            (cx - 28, cy + 15),
+            (cx - 45, cy + 15),
+        ])
+        # Chimney
+        strokes.append([
+            (cx + 35, cy - 38),
+            (cx + 35, cy - 65),
+            (cx + 50, cy - 65),
+            (cx + 50, cy - 25),
+        ])
+
+    elif any(k in sub for k in ("smile", "face", "emoji")):
+        # Head circle
+        head = []
+        for deg in range(0, 361, 30):
+            rad = math.radians(deg)
+            head.append((int(cx + 55 * math.cos(rad)), int(cy + 55 * math.sin(rad))))
+        strokes.append(head)
+        # Left eye
+        strokes.append([(cx - 18, cy - 18), (cx - 18, cy - 10)])
+        # Right eye
+        strokes.append([(cx + 18, cy - 18), (cx + 18, cy - 10)])
+        # Smiling mouth
+        strokes.append([
+            (cx - 28, cy + 8),
+            (cx - 16, cy + 26),
+            (cx, cy + 30),
+            (cx + 16, cy + 26),
+            (cx + 28, cy + 8),
+        ])
+
+    elif "heart" in sub:
+        heart_pts = []
+        for deg in range(0, 361, 15):
+            t = math.radians(deg)
+            x = 16 * (math.sin(t) ** 3)
+            y = -(13 * math.cos(t) - 5 * math.cos(2*t) - 2 * math.cos(3*t) - math.cos(4*t))
+            heart_pts.append((int(cx + x * 3.5), int(cy + y * 3.5)))
+        strokes.append(heart_pts)
+
+    elif any(k in sub for k in ("car", "vehicle", "truck")):
+        strokes.append([
+            (cx - 80, cy + 30),
+            (cx - 80, cy + 10),
+            (cx - 50, cy + 10),
+            (cx - 30, cy - 25),
+            (cx + 30, cy - 25),
+            (cx + 50, cy + 10),
+            (cx + 80, cy + 10),
+            (cx + 80, cy + 30),
+            (cx - 80, cy + 30),
+        ])
+        # Wheels
+        left_wheel, right_wheel = [], []
+        for deg in range(0, 361, 45):
+            rad = math.radians(deg)
+            left_wheel.append((int(cx - 40 + 12 * math.cos(rad)), int(cy + 30 + 12 * math.sin(rad))))
+            right_wheel.append((int(cx + 40 + 12 * math.cos(rad)), int(cy + 30 + 12 * math.sin(rad))))
+        strokes.extend([left_wheel, right_wheel])
+
+    elif any(k in sub for k in ("tree", "pine", "plant")):
+        # Trunk
+        strokes.append([
+            (cx - 15, cy + 60), (cx - 15, cy + 15),
+            (cx + 15, cy + 15), (cx + 15, cy + 60), (cx - 15, cy + 60)
+        ])
+        # Foliage layers
+        strokes.append([(cx - 55, cy + 20), (cx, cy - 20), (cx + 55, cy + 20), (cx - 55, cy + 20)])
+        strokes.append([(cx - 45, cy - 5), (cx, cy - 45), (cx + 45, cy - 5), (cx - 45, cy - 5)])
+        strokes.append([(cx - 35, cy - 30), (cx, cy - 75), (cx + 35, cy - 30), (cx - 35, cy - 30)])
+
+    elif "sun" in sub:
+        sun_core = []
+        for deg in range(0, 361, 30):
+            rad = math.radians(deg)
+            sun_core.append((int(cx + 30 * math.cos(rad)), int(cy + 30 * math.sin(rad))))
+        strokes.append(sun_core)
+        for deg in range(0, 360, 45):
+            rad = math.radians(deg)
+            p1 = (int(cx + 40 * math.cos(rad)), int(cy + 40 * math.sin(rad)))
+            p2 = (int(cx + 60 * math.cos(rad)), int(cy + 60 * math.sin(rad)))
+            strokes.append([p1, p2])
+
+    elif "flower" in sub:
+        center = []
+        for deg in range(0, 361, 45):
+            rad = math.radians(deg)
+            center.append((int(cx + 15 * math.cos(rad)), int(cy + 15 * math.sin(rad))))
+        strokes.append(center)
+        for deg in range(0, 360, 60):
+            rad = math.radians(deg)
+            pcx = cx + 32 * math.cos(rad)
+            pcy = cy + 32 * math.sin(rad)
+            petal = []
+            for pdeg in range(0, 361, 45):
+                prad = math.radians(pdeg)
+                petal.append((int(pcx + 14 * math.cos(prad)), int(pcy + 14 * math.sin(prad))))
+            strokes.append(petal)
+        strokes.append([(cx, cy + 15), (cx, cy + 75)])
+
+    elif "circle" in sub:
+        pts = []
+        for deg in range(0, 361, 15):
+            rad = math.radians(deg)
+            pts.append((int(cx + 50 * math.cos(rad)), int(cy + 50 * math.sin(rad))))
+        strokes.append(pts)
+
+    elif "triangle" in sub:
+        strokes.append([(cx - 60, cy + 50), (cx, cy - 60), (cx + 60, cy + 50), (cx - 60, cy + 50)])
+
+    elif any(k in sub for k in ("square", "box", "cube")):
+        strokes.append([(cx - 40, cy + 40), (cx - 40, cy - 20), (cx + 20, cy - 20), (cx + 20, cy + 40), (cx - 40, cy + 40)])
+        strokes.append([(cx - 40, cy - 20), (cx - 15, cy - 45), (cx + 45, cy - 45), (cx + 20, cy - 20)])
+        strokes.append([(cx + 20, cy + 40), (cx + 45, cy + 15), (cx + 45, cy - 45)])
+
+    else:
+        # Default fallback: creative spiral
+        spiral = []
+        for i in range(100):
+            deg = i * 20
+            rad = math.radians(deg)
+            r = i * 0.7
+            spiral.append((int(cx + r * math.cos(rad)), int(cy + r * math.sin(rad))))
+        strokes.append(spiral)
+
+    return strokes
+
+
+def do_draw(subject: str) -> bool:
+    """Draw a requested subject/shape in MS Paint using smooth canvas mouse strokes."""
+    subject = subject.strip().lower() if subject else "rocket"
+    subject = re.sub(r"^(?:a|an|the|something|picture\s+of|drawing\s+of)\s+", "", subject).strip()
+    if not subject or subject in ("something", "anything", "whatever", "random"):
+        subject = "rocket"
+
+    print(f"[melody] [paint-draw] preparing to draw {subject!r} in MS Paint...")
+    speaker.say(f"Drawing a {subject} for you in Paint.")
+
+    # 1. Bring Paint to foreground or launch it
+    if not activate_app_window("paint"):
+        do_open("paint")
+        time.sleep(1.0)
+        activate_app_window("paint")
+
+    time.sleep(0.4)
+
+    # 2. Compute canvas center
+    cx, cy = get_paint_canvas_center()
+
+    # 3. Generate vector strokes
+    strokes = generate_strokes(subject, cx, cy)
+    print(f"[melody] [paint-draw] executing {len(strokes)} strokes at center ({cx}, {cy})...")
+
+    # 4. Draw each stroke
+    for stroke in strokes:
+        draw_stroke_path(stroke, step_delay=0.012)
+        time.sleep(0.04)
+
+    print(f"[melody] [paint-draw] finished drawing {subject} in MS Paint.")
+    return True
 
 
 # ---------- video editor & color grading automation ----------
@@ -1906,6 +2239,8 @@ def run_brain_actions(actions):
                 do_youtube_control(str(a.get("op", "")))
             elif do in ("browser_switch_tab", "switch_tab"):
                 do_browser_switch_tab(str(a.get("tab", a.get("arg", ""))))
+            elif do in ("draw", "paint", "draw_shape"):
+                do_draw(str(a.get("subject", a.get("shape", "rocket"))))
             elif do == "folder":
                 do_open_folder(str(a.get("name", "")))
             elif do == "chrome_profile":
@@ -2726,7 +3061,7 @@ def try_fast_local_intent(text: str, raw: str = None):
             target = f"the {ordinal} search result on screen"
         else:
             target = f"the {ordinal} video card or thumbnail on screen"
-        if do_gemini_screen_click(target):
+        if do_youtube_or_screen_select(ordinal, target):
             return True
 
     m = re.match(r"^(?:please\s+)?(?:click\s+with\s+gemini|gemini\s+click)\s+(.+)$", text, re.IGNORECASE)
@@ -2746,7 +3081,7 @@ def try_fast_local_intent(text: str, raw: str = None):
     if m:
         ordinal = m.group(1).lower()
         target = f"{ordinal} video"
-        if do_gemini_screen_click(target):
+        if do_youtube_or_screen_select(ordinal, target):
             return True
 
     m = re.match(
@@ -2760,7 +3095,7 @@ def try_fast_local_intent(text: str, raw: str = None):
     if m:
         ordinal = m.group(1)
         target = f"{ordinal} video"
-        if do_gemini_screen_click(target):
+        if do_youtube_or_screen_select(ordinal, target):
             return True
 
     # Hinglish app launch / open: "chrome kholo", "notepad open karo", "calculator chalu karo"
@@ -3087,7 +3422,8 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     try:
         print(f"[you] {raw.strip()}")
     except UnicodeEncodeError:
-        safe_raw = raw.strip().encode(sys.stdout.encoding or "utf-8", errors="backslashreplace").decode(sys.stdout.encoding or "utf-8", errors="ignore")
+        enc = sys.stdout.encoding if (sys.stdout and getattr(sys.stdout, "encoding", None)) else "utf-8"
+        safe_raw = raw.strip().encode(enc, errors="backslashreplace").decode(enc, errors="ignore")
         print(f"[you] {safe_raw}")
     text = clean_speech(raw)
     if not text:
@@ -3114,6 +3450,17 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         print(capabilities.REGISTRY.generate_help_text())
         speaker.say("I can control any app, type text, manage windows, search WhatsApp or Slack, browse the web, edit video, and more.")
         return _timed_return(True, "regex")
+
+    if text in ("open phone remote", "phone remote", "mobile remote", "phone bridge", "show qr code", "qr code", "connect phone"):
+        try:
+            from portable_remote import launch_remote_gui
+            import threading
+            threading.Thread(target=launch_remote_gui, daemon=True).start()
+            speaker.say("Opening phone remote.")
+            return _timed_return(True, "regex")
+        except Exception as e:
+            print(f"[melody] failed to open phone remote: {e}")
+            return _timed_return(False, "regex")
 
     # Speech correction learning ("no, I meant...", "not that...", "actually...")
     try:
@@ -3228,6 +3575,12 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
             except Exception:
                 pass
             res = do_clipboard("paste")
+        return _timed_return(res, "regex")
+    elif _PENDING_CONTEXT == "draw_target":
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
+        res = do_draw(text)
         return _timed_return(res, "regex")
     elif _PENDING_CONTEXT:
         _PENDING_CONTEXT = None
@@ -3479,12 +3832,50 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     m = re.match(r"^(go to|navigate to|visit|open url|open website|open site)\s+(.+)", text)
     if m:
         do_browser_go(m.group(2)); return True
+    # Ordinal selection / click on video or search result (e.g. "play the second video", "click 2nd video", "open 1st video", "the second video")
+    m_ordinal = re.match(
+        r"^(?:please\s+)?(?:click|open|play|watch|select)\s+(?:on\s+)?(?:the\s+)?"
+        r"(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|1st|2nd|3rd|4th|5th|6th|7th|8th|9th|10th|top|latest|last|pehla|dusra|teesra|chautha|panchwa)"
+        r"(?:\s+(?:one|video|song|track|search\s+result|result|item|link))?"
+        r"(?:\s+(?:on|in|from|showing\s+on)\s+(?:youtube|google|the\s+screen|screen|the\s+page|browser))?$",
+        text,
+        re.IGNORECASE,
+    )
+    if not m_ordinal:
+        m_ordinal = re.match(
+            r"^(?:please\s+)?(?:the\s+)?"
+            r"(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|1st|2nd|3rd|4th|5th|6th|7th|8th|9th|10th|top|latest|last|pehla|dusra|teesra|chautha|panchwa)"
+            r"\s+(?:video|song|track|result|item|link)"
+            r"(?:\s+(?:on|in|from|showing\s+on)\s+(?:youtube|google|the\s+screen|screen|the\s+page|browser))?$",
+            text,
+            re.IGNORECASE,
+        )
+    if m_ordinal:
+        ordinal = m_ordinal.group(1).lower()
+        if "google" in text.lower() or "search" in text.lower():
+            target = f"the {ordinal} search result on screen"
+        else:
+            target = f"the {ordinal} video card or thumbnail on screen"
+        res = do_youtube_or_screen_select(ordinal, target=target)
+        return _timed_return(res, "regex")
+
     m = re.match(r"^(?:on\s+youtube\s+)?(?:play|song)\s+(.+?)(?:\s+on\s+youtube)?$", text)
     if m and m.group(1).strip():
         song_query = m.group(1).strip()
         if song_query.lower() in ("bajao", "chalao", "play", "pause", "play karo"):
             do_system("play_pause")
             return True
+        # Safety check: if query itself is an ordinal selection, do not search YouTube!
+        m_ord_sub = re.match(
+            r"^(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|1st|2nd|3rd|4th|5th|top|latest|last|pehla|dusra|teesra)(?:\s+(?:one|video|song|track|result))?$",
+            song_query,
+            re.IGNORECASE,
+        )
+        if m_ord_sub:
+            ordinal = m_ord_sub.group(1).lower()
+            res = do_youtube_or_screen_select(ordinal)
+            return _timed_return(res, "regex")
+
         song_query = re.sub(r"^(?:the\s+song|song|track)\s+", "", song_query).strip()
         query = urllib.parse.quote_plus(song_query)
         speaker.say(f"Playing {song_query} on YouTube")
@@ -3522,6 +3913,38 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         pyautogui.hotkey("ctrl", "f")
         pyautogui.typewrite(m.group(1).strip(), interval=0.01)
         return True
+
+    # Drawing commands in MS Paint / Canvas
+    if text in ("draw", "draw something", "paint", "paint something", "sketch something", "draw anything", "paint anything"):
+        if not activate_app_window("paint"):
+            do_open("paint")
+        ask_user("What would you like me to draw?", context="draw_target")
+        return True
+
+    m_draw = re.match(
+        r"^(?:please\s+)?(?:draw|paint|sketch)\s+(?:a|an|the\s+)?([a-z0-9_\-\s]+?)(?:\s+(?:in|on)\s+(?:ms\s+)?paint)?$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_draw:
+        sub = m_draw.group(1).strip()
+        if sub in ("something", "anything", "whatever", "random"):
+            if not activate_app_window("paint"):
+                do_open("paint")
+            ask_user("What would you like me to draw?", context="draw_target")
+            return _timed_return(True, "regex")
+        res = do_draw(sub)
+        return _timed_return(res, "regex")
+
+    m_draw_hi = re.match(
+        r"^(?:kripya\s+|zara\s+)?(?:paint\s+mein\s+)?(.+?)\s+(?:draw\s*karo|banao|paint\s*karo)(?:\s+paint\s+mein)?$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_draw_hi:
+        sub = m_draw_hi.group(1).strip()
+        res = do_draw(sub)
+        return _timed_return(res, "regex")
 
     if text in ("open", "launch", "start"):
         ask_user("What would you like me to open?", context="open_target")

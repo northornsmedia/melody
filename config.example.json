@@ -5,6 +5,32 @@
   "type_delay": 0.002,
   "action_settle_delay": 0.005,
   "engine": "whisper",
+  "stt_preference": "auto",
+  "whisper": {
+    "beam_size": 1,
+    "best_of": 1,
+    "temperature": 0.0,
+    "no_speech_threshold": 0.6,
+    "logprob_threshold": -1.0
+  },
+  "hallucination_filter": {
+    "enabled": true,
+    "max_repeated_words": 3,
+    "no_speech_threshold": 0.6,
+    "logprob_threshold": -1.0,
+    "banned_phrases": [
+      "thanks for watching",
+      "thank you for watching",
+      "please subscribe",
+      "subscribe",
+      "subtitles by",
+      "like and subscribe",
+      "bye bye",
+      "watching",
+      "thank you",
+      "see you next time"
+    ]
+  },
   "whisper_model": "small",
   "energy_threshold": null,
   "mic_device": null,
@@ -13,6 +39,12 @@
     "language": "auto",
     "task": "translate",
     "multilingual_prompt": true
+  },
+  "deepgram": {
+    "key": "",
+    "model": "nova-3",
+    "language": "auto",
+    "smart_format": true
   },
   "groq": {
     "key": ""

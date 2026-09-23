@@ -255,6 +255,14 @@ REGISTRY.register(Capability(
 ))
 
 REGISTRY.register(Capability(
+    name="draw",
+    description='{"do":"draw","subject":"rocket|star|house|smiley|heart|car|tree|flower|sun|circle|square|triangle"} — draw shapes, drawings, and artwork in MS Paint or drawing canvas',
+    schema={"subject": {"type": str, "required": True}},
+    handler_name="do_draw",
+    category="core",
+))
+
+REGISTRY.register(Capability(
     name="wait",
     description='{"do":"wait","seconds":0.5} — pause for UI transitions, animations, or page load (0.1 to 3.0s)',
     schema={"seconds": {"type": float, "required": False}},

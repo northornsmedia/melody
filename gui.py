@@ -123,6 +123,20 @@ class CardUI:
                                    anchor="w")
         self._build_lbl.place(x=14, y=82, width=260, height=18)
 
+        phone_btn = tk.Label(card, text="📱", fg="#8b90a0", bg="#161822",
+                             font=font_text(10, "normal"), cursor="hand2")
+        phone_btn.place(x=W - 46, y=8, width=18, height=16)
+
+        def _open_phone(e):
+            try:
+                import threading
+                from portable_remote import launch_remote_gui
+                threading.Thread(target=launch_remote_gui, daemon=True).start()
+            except Exception as err:
+                print(f"[gui] open phone remote error: {err}")
+
+        phone_btn.bind("<Button-1>", _open_phone)
+
         close = tk.Label(card, text="\u2715", fg="#6e7382", bg="#161822",
                          font=font_text(10, "normal"), cursor="hand2")
         close.place(x=W - 24, y=8, width=16, height=16)

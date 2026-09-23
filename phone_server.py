@@ -45,6 +45,43 @@ _VOICE_GENERATION = 0
 _RECENT_VOICE_COMMANDS = {}
 VOICE_DEBOUNCE_SECONDS = 0.65
 VOICE_DEDUPE_SECONDS = 1.5
+_DG_DAY = ""
+_DG_COUNT = 0
+_DG_WARN_AT = 200
+_DG_MAX_BYTES = 5 * 1024 * 1024
+
+
+def transcribe_phone_audio(audio_bytes: bytes, content_type: str = "audio/webm") -> str:
+    """Transcribe phone mic audio via the shared Deepgram key (multilingual).
+    Returns transcript text, or "" on any failure (missing key, network, empty).
+    Never raises - callers treat "" as 'try again'."""
+    global _DG_DAY, _DG_COUNT
+    try:
+        if not audio_bytes:
+            return ""
+        today = time.strftime("%Y-%m-%d")
+        if today != _DG_DAY:
+            _DG_DAY, _DG_COUNT = today, 0
+        _DG_COUNT += 1
+        if _DG_COUNT == _DG_WARN_AT + 1:
+            print(f"[phone] note: {_DG_COUNT} Deepgram calls today - credits check recommended")
+        from main import transcribe_deepgram, get_deepgram_key
+        key = get_deepgram_key()
+        if not key:
+            return ""
+        try:
+            import stt_vocab
+            kws = stt_vocab.get_deepgram_keywords() or []
+        except Exception:
+            kws = []
+        return (transcribe_deepgram(
+            audio_bytes, key, model="nova-3", language="multi",
+            smart_format=True, keywords=kws, timeout=8.0,
+            content_type=content_type or "audio/webm",
+        ) or "").strip()
+    except Exception as e:
+        print(f"[phone] transcribe error: {e}")
+        return ""
 
 
 def _normalized_command(text):
@@ -1727,6 +1764,23 @@ class MelodyRemoteHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         global _LAST_COMMAND
         url_path = self.path.split("?")[0]
+
+        if url_path == "/api/phone/transcribe":
+            try:
+                length = int(self.headers.get("Content-Length", 0) or 0)
+            except Exception:
+                length = 0
+            if length <= 0 or length > _DG_MAX_BYTES:
+                resp = {"ok": False, "error": "empty or too large"}
+            else:
+                audio = self.rfile.read(length)
+                ctype = (self.headers.get("Content-Type") or "audio/webm").split(";")[0].strip()
+                resp = {"ok": True, "text": transcribe_phone_audio(audio, ctype)}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(resp).encode("utf-8"))
+            return
 
         if url_path == "/api/command":
             content_length = int(self.headers.get("Content-Length", 0))

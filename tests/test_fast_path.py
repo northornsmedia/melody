@@ -64,6 +64,31 @@ def setUpModule():
 
     _MODULE_PATCHERS.append(patch("builtins.open", side_effect=_guarded_open))
 
+    # 8. Block sounddevice live audio streams / recording hardware
+    try:
+        import sounddevice as sd
+        _MODULE_PATCHERS.append(patch.object(sd, "InputStream", side_effect=_block("sounddevice.InputStream")))
+        _MODULE_PATCHERS.append(patch.object(sd, "OutputStream", side_effect=_block("sounddevice.OutputStream")))
+        _MODULE_PATCHERS.append(patch.object(sd, "RawInputStream", side_effect=_block("sounddevice.RawInputStream")))
+        _MODULE_PATCHERS.append(patch.object(sd, "Stream", side_effect=_block("sounddevice.Stream")))
+        _MODULE_PATCHERS.append(patch.object(sd, "rec", side_effect=_block("sounddevice.rec")))
+        _MODULE_PATCHERS.append(patch.object(sd, "play", side_effect=_block("sounddevice.play")))
+    except ImportError:
+        pass
+
+    # 9. Block focus-reading OS primitives (prevents live desktop state leaks into unit tests)
+    try:
+        import win32gui
+        _MODULE_PATCHERS.append(patch("win32gui.GetForegroundWindow", side_effect=_block("win32gui.GetForegroundWindow")))
+        _MODULE_PATCHERS.append(patch("win32gui.GetWindowText", side_effect=_block("win32gui.GetWindowText")))
+    except ImportError:
+        pass
+    try:
+        import pygetwindow as gw
+        _MODULE_PATCHERS.append(patch.object(gw, "getActiveWindow", side_effect=_block("pygetwindow.getActiveWindow")))
+    except ImportError:
+        pass
+
     for p in _MODULE_PATCHERS:
         p.start()
 
@@ -1280,6 +1305,7 @@ class SmartAssistantTests(unittest.TestCase):
         """Problem 4: In-player YouTube media controls (skip ad, captions, speed, scrubbing)."""
         with patch("pyautogui.press") as mock_press, \
                 patch("pyautogui.hotkey") as mock_hotkey, \
+                patch.object(actions, "is_youtube_focused", return_value=True), \
                 patch("speaker.say"):
 
             # skip ad via OCR or Tab+Enter
@@ -1961,6 +1987,93 @@ class AskBackAnswerLoopTests(unittest.TestCase):
             self.assertTrue(res2)
             self.assertIsNone(actions._PENDING_CONTEXT)
             mock_say.assert_called_with("Cancelled.")
+
+    def test_focus_reading_primitives_blocked_by_barrier(self):
+        """Hermetic barrier must strictly prevent live desktop window focus leaks."""
+        try:
+            import win32gui
+            with self.assertRaises(AssertionError) as ctx1:
+                win32gui.GetForegroundWindow()
+            self.assertIn("Hermetic test violation: win32gui.GetForegroundWindow", str(ctx1.exception))
+
+            with self.assertRaises(AssertionError) as ctx2:
+                win32gui.GetWindowText(123)
+            self.assertIn("Hermetic test violation: win32gui.GetWindowText", str(ctx2.exception))
+        except ImportError:
+            pass
+
+        try:
+            import pygetwindow as gw
+            with self.assertRaises(AssertionError) as ctx3:
+                gw.getActiveWindow()
+            self.assertIn("Hermetic test violation: pygetwindow.getActiveWindow", str(ctx3.exception))
+        except ImportError:
+            pass
+
+    def test_whatsapp_resolution_does_not_open_notepad_whatsnew(self):
+        """Verify 'open whatsapp' resolves to whatsapp: and never WhatsNew.txt / Notepad."""
+        self.assertEqual(actions.resolve_app_name("whatsapp", fuzzy=True), "whatsapp")
+        self.assertEqual(actions.resolve_app_name("whats", fuzzy=True), "whatsapp")
+        with patch("os.startfile") as mock_start, \
+             patch("speaker.say"):
+            self.assertTrue(actions.do_open("whatsapp"))
+            mock_start.assert_called_with("whatsapp:")
+
+    def test_youtube_ordinal_selection_via_parse_and_run(self):
+        """Verify 'play the second video' triggers ordinal selection, not a search query."""
+        with patch.object(actions, "do_youtube_or_screen_select", return_value=True) as mock_sel, \
+             patch.object(actions, "do_browser_go") as mock_go, \
+             patch("speaker.say"):
+            # Test 'play the second video'
+            res = actions.parse_and_run("play the second video")
+            self.assertTrue(res)
+            mock_sel.assert_called_with("second", target="the second video card or thumbnail on screen")
+            mock_go.assert_not_called()
+
+            # Test 'play 2nd video'
+            mock_sel.reset_mock()
+            res2 = actions.parse_and_run("play 2nd video")
+            self.assertTrue(res2)
+            mock_sel.assert_called_with("2nd", target="the 2nd video card or thumbnail on screen")
+            mock_go.assert_not_called()
+
+            # Test 'click the 3rd video'
+            mock_sel.reset_mock()
+            res3 = actions.parse_and_run("click the 3rd video")
+            self.assertTrue(res3)
+            mock_sel.assert_called_with("3rd", target="the 3rd video card or thumbnail on screen")
+            mock_go.assert_not_called()
+
+    def test_paint_drawing_automation_and_ask_back(self):
+        """Verify drawing automation in MS Paint, stroke generation, and ask-back context."""
+        # 1. Stroke generation tests
+        cx, cy = 500, 400
+        rocket_strokes = actions.generate_strokes("rocket", cx, cy)
+        self.assertTrue(len(rocket_strokes) >= 4)  # Fuselage, fins, porthole, flames
+        star_strokes = actions.generate_strokes("star", cx, cy)
+        self.assertTrue(len(star_strokes) >= 1)
+        house_strokes = actions.generate_strokes("house", cx, cy)
+        self.assertTrue(len(house_strokes) >= 4)  # Body, roof, door, window, chimney
+        smile_strokes = actions.generate_strokes("smiley face", cx, cy)
+        self.assertTrue(len(smile_strokes) >= 4)  # Head, eyes, smile
+
+        # 2. Ask-back flow: 'draw something' -> asks back with 'draw_target' context
+        with patch("actions.activate_app_window", return_value=True), \
+             patch("actions.do_draw") as mock_draw, \
+             patch("speaker.say"):
+            actions.parse_and_run("draw something")
+            self.assertEqual(actions.get_pending_question(), "What would you like me to draw?")
+            self.assertEqual(actions._PENDING_CONTEXT, "draw_target")
+
+            # Follow-up: user says 'rocket'
+            actions.parse_and_run("rocket")
+            mock_draw.assert_called_with("rocket")
+
+        # 3. Direct draw command: 'draw a rocket in paint'
+        with patch("actions.do_draw", return_value=True) as mock_draw2, \
+             patch("speaker.say"):
+            actions.parse_and_run("draw a rocket in paint")
+            mock_draw2.assert_called_with("rocket")
 
 
 if __name__ == "__main__":
