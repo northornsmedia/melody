@@ -1418,6 +1418,8 @@ HTML_PAGE = """<!DOCTYPE html>
       lastVoiceCommand = key;
       lastVoiceCommandTime = now;
       sendCommand(cmd, 'voice_final');
+      tapSentSomething = true;
+      webSpeechEmptyStreak = 0;
 
       if (micMode === 'tap') {
         isVoiceActive = false;
@@ -1503,15 +1505,105 @@ HTML_PAGE = """<!DOCTYPE html>
       };
     }
 
+    // --- SERVER MIC FALLBACK (shared Deepgram key): free browser STT missing/failing ---
+    // Free-first routing: Web Speech costs nothing, so it stays primary. Server mic
+    // engages only when browser speech is absent (iOS) or failed twice in a row.
+    let serverMicStream = null, serverMicRec = null, serverMicChunks = [];
+    let serverMicMime = '';
+    let serverMicActive = false, serverMicBusy = false;
+    let webSpeechEmptyStreak = 0, tapSentSomething = false;
+
+    async function startServerMic() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+        showToast('Use text input (mic unavailable in this browser)');
+        return;
+      }
+      try {
+        serverMicStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (e) {
+        showToast('Mic blocked — allow microphone access');
+        return;
+      }
+      serverMicChunks = [];
+      serverMicMime = (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('audio/webm')) ? 'audio/webm' : '';
+      try {
+        serverMicRec = serverMicMime ? new MediaRecorder(serverMicStream, { mimeType: serverMicMime }) : new MediaRecorder(serverMicStream);
+      } catch (e) {
+        showToast('Recording unsupported — use text input');
+        try { serverMicStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        serverMicStream = null;
+        return;
+      }
+      serverMicMime = serverMicRec.mimeType || serverMicMime;
+      serverMicRec.ondataavailable = (e) => { if (e.data && e.data.size) serverMicChunks.push(e.data); };
+      serverMicRec.onstop = sendServerMicAudio;
+      try { serverMicRec.start(); } catch (e) {
+        showToast('Mic failed to start');
+        try { serverMicStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        serverMicStream = null;
+        return;
+      }
+      serverMicActive = true;
+      isVoiceActive = true;
+      tapSentSomething = false;
+      document.getElementById('micBtn').classList.add('listening');
+      document.getElementById('micLabel').innerText = 'Listening...';
+      document.getElementById('micSubtext').innerText = 'Speak your command now...';
+    }
+
+    function stopServerMic(send) {
+      serverMicActive = false;
+      try { if (serverMicRec && serverMicRec.state !== 'inactive') serverMicRec.stop(); } catch (e) {}
+      try { if (serverMicStream) serverMicStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      serverMicStream = null;
+      serverMicRec = null;
+      if (!send) { serverMicChunks = []; serverMicBusy = false; isVoiceActive = false; stopVoiceUI(); }
+    }
+
+    async function sendServerMicAudio() {
+      const chunks = serverMicChunks;
+      serverMicChunks = [];
+      if (!chunks.length) {
+        serverMicBusy = false;
+        isVoiceActive = false;
+        stopVoiceUI();
+        return;
+      }
+      serverMicBusy = true;
+      document.getElementById('micSubtext').innerText = 'Transcribing...';
+      try {
+        const blob = new Blob(chunks, { type: serverMicMime || 'audio/webm' });
+        const res = await fetch('/api/phone/transcribe', { method: 'POST', body: blob });
+        const data = await res.json();
+        const txt = (data && data.text || '').trim();
+        if (txt) {
+          tapSentSomething = true;
+          webSpeechEmptyStreak = 0;
+          queueVoiceCommand(txt);
+        } else {
+          showToast('Heard nothing — try again');
+          stopVoiceUI();
+        }
+      } catch (e) {
+        showToast('Transcription offline — try again');
+        stopVoiceUI();
+      } finally {
+        serverMicBusy = false;
+        isVoiceActive = false;
+      }
+    }
+
     function toggleVoice() {
       haptic();
       unlockAudio();
-      if (!recognition) {
-        showToast('Use text input (Browser speech unavailable)');
-        return;
-      }
+      if (serverMicBusy) { showToast('Working...'); return; }
+      if (serverMicActive) { stopServerMic(true); showToast('Sent'); return; }
+      tapSentSomething = false;
+      if (!recognition) { startServerMic(); return; }
+      if (webSpeechEmptyStreak >= 2) { webSpeechEmptyStreak = 0; startServerMic(); return; }
       if (isVoiceActive) {
         isVoiceActive = false;
+        if (!tapSentSomething) webSpeechEmptyStreak++;
         try { recognition.stop(); } catch (e) {}
         stopVoiceUI();
         showToast('Mic turned off');
