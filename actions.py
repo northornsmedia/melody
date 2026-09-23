@@ -42,8 +42,8 @@ except Exception as e:
 # config.json entries win over auto-discovered ones
 APP_MAP = {**{k.lower(): v for k, v in _AUTO_APPS.items()},
            **{k.lower(): v for k, v in CONFIG.get("apps", {}).items()}}
-TYPE_DELAY = CONFIG.get("type_delay", 0.02)
-ACTION_SETTLE_DELAY = max(0.0, float(CONFIG.get("action_settle_delay", 0.03)))
+TYPE_DELAY = CONFIG.get("type_delay", 0.002)
+ACTION_SETTLE_DELAY = max(0.0, float(CONFIG.get("action_settle_delay", 0.005)))
 pyautogui.PAUSE = ACTION_SETTLE_DELAY
 
 
@@ -223,31 +223,37 @@ def fix_stt(raw: str) -> str:
 def do_type(text: str):
     """Write/type text into active window.
     Uses clipboard paste for fast, 100% accurate multiline/unicode dictation,
-    restoring previous clipboard content afterwards."""
+    restoring previous clipboard content asynchronously afterwards."""
     text = str(text)
     if not text:
         print("[melody] nothing to type.")
         return
     print(f"[melody] writing ({len(text)} chars): {text[:60]!r}...")
     try:
-        # Use clipboard paste for multiline, code, or longer texts to ensure speed and 100% fidelity
-        if len(text) > 8 or "\n" in text or any(ord(c) > 127 for c in text):
-            old_clip = None
-            try:
-                old_clip = pyperclip.paste()
-            except Exception:
-                pass
-            pyperclip.copy(text)
-            time.sleep(0.04)
+        old_clip = None
+        try:
+            old_clip = pyperclip.paste()
+        except Exception:
+            pass
+        pyperclip.copy(text)
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            user32.keybd_event(0x11, 0, 0, 0)  # VK_CONTROL down
+            user32.keybd_event(0x56, 0, 0, 0)  # VK_V down
+            user32.keybd_event(0x56, 0, 2, 0)  # VK_V up
+            user32.keybd_event(0x11, 0, 2, 0)  # VK_CONTROL up
+        except Exception:
             pyautogui.hotkey("ctrl", "v")
-            time.sleep(0.05)
-            if old_clip is not None:
+        if old_clip is not None:
+            def _async_restore():
+                time.sleep(0.04)
                 try:
                     pyperclip.copy(old_clip)
                 except Exception:
                     pass
-        else:
-            pyautogui.typewrite(text, interval=TYPE_DELAY)
+            import threading
+            threading.Thread(target=_async_restore, daemon=True).start()
     except Exception:
         try:
             pyautogui.typewrite(text, interval=TYPE_DELAY)
