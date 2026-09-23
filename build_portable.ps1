@@ -31,6 +31,12 @@ python -m PyInstaller `
   --hidden-import pyperclip `
   --hidden-import pyttsx3.drivers `
   --hidden-import pyttsx3.drivers.sapi5 `
+  --hidden-import capabilities `
+  --hidden-import searchable_app `
+  --hidden-import verification `
+  --hidden-import video_editor `
+  --hidden-import color_grade `
+  --hidden-import win_ocr `
   --exclude-module faster_whisper `
   --exclude-module sounddevice `
   --exclude-module vosk `

@@ -1,21 +1,82 @@
 """Standalone GUI entry point for Melody Phone Remote.
 Opens a sleek, modern Windows desktop card with the custom Melody logo,
-in-app QR code, connection link, and status ticker (no black terminal window!).
+in-app QR code, connection link, host computer build info, and status ticker (no black terminal window!).
+Designed with Apple design language (SF typography hierarchy, clean dark surfaces, no glassmorphism).
 """
 import ctypes
 import io
 import json
 import os
+import platform
 import sys
 import threading
 import time
 import urllib.request
 import webbrowser
+import winreg
 import tkinter as tk
 from PIL import Image, ImageTk
 
 # Signal to phone_server that we're in GUI mode so it doesn't try to pop up external photo viewer
 os.environ["MELODY_GUI"] = "1"
+
+
+def get_computer_build_info() -> str:
+    """Detect and return host computer OS and build number for display."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as k:
+            build, _ = winreg.QueryValueEx(k, "CurrentBuild")
+            build_num = int(build) if str(build).isdigit() else 0
+            try:
+                ubr, _ = winreg.QueryValueEx(k, "UBR")
+                full_build = f"{build}.{ubr}"
+            except Exception:
+                full_build = str(build)
+            try:
+                disp, _ = winreg.QueryValueEx(k, "DisplayVersion")
+            except Exception:
+                disp = ""
+            try:
+                prod, _ = winreg.QueryValueEx(k, "ProductName")
+                if build_num >= 22000:
+                    prod = prod.replace("Windows 10", "Windows 11")
+            except Exception:
+                prod = "Windows 11" if build_num >= 22000 else "Windows 10"
+            tag = f" {disp}" if disp else ""
+            return f"{prod}{tag} | Build {full_build}"
+    except Exception:
+        pass
+    try:
+        b = sys.getwindowsversion().build
+        w = "Windows 11" if b >= 22000 else "Windows 10"
+        return f"{w} | Build {b}"
+    except Exception:
+        return f"Host OS Build {platform.version()}"
+
+
+def _get_best_font(family_prefs, size=10, weight="normal"):
+    """Return the highest priority installed font from Apple/modern font preference list."""
+    try:
+        import tkinter.font as tkfont
+        installed = set(tkfont.families())
+        for f in family_prefs:
+            if f in installed:
+                return (f, size, weight)
+    except Exception:
+        pass
+    return ("Segoe UI", size, weight)
+
+
+def font_display(size=16, weight="bold"):
+    return _get_best_font(["SF Pro Display", "SF Pro", "Helvetica Neue", "Segoe UI Variable Display", "Segoe UI"], size, weight)
+
+
+def font_text(size=10, weight="normal"):
+    return _get_best_font(["SF Pro Text", "SF Pro", "Helvetica Neue", "Segoe UI Variable Text", "Segoe UI"], size, weight)
+
+
+def font_mono(size=9, weight="normal"):
+    return _get_best_font(["SF Mono", "Menlo", "Cascadia Code", "Consolas"], size, weight)
 
 
 def _enable_dark_title_bar(window):
@@ -49,12 +110,12 @@ def _enable_high_dpi():
 class MelodyRemoteApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Melody Phone Remote")
-        self.root.configure(bg="#09090b")
+        self.root.title("Melody Remote")
+        self.root.configure(bg="#0d0e12")
         self.root.resizable(False, False)
 
-        # Center window on screen
-        win_w, win_h = 420, 620
+        # Center window on screen (clean Apple geometry)
+        win_w, win_h = 430, 650
         scr_w = self.root.winfo_screenwidth()
         scr_h = self.root.winfo_screenheight()
         pos_x = max(50, (scr_w - win_w) // 2)
@@ -77,7 +138,6 @@ class MelodyRemoteApp:
 
     def _apply_app_icon(self):
         """Set application and taskbar icons."""
-        # Try finding .ico file
         ico_candidates = [
             os.path.join(getattr(sys, "_MEIPASS", ""), "melody_logo.ico") if hasattr(sys, "_MEIPASS") else None,
             os.path.join(os.path.dirname(sys.executable), "melody_logo.ico") if getattr(sys, "frozen", False) else None,
@@ -91,7 +151,6 @@ class MelodyRemoteApp:
                 except Exception:
                     pass
 
-        # Load PhotoImage icon for window
         try:
             from melody_logo_data import LOGO_PNG_BYTES
             img = Image.open(io.BytesIO(LOGO_PNG_BYTES))
@@ -101,11 +160,11 @@ class MelodyRemoteApp:
             pass
 
     def _build_ui(self):
-        container = tk.Frame(self.root, bg="#09090b", padx=20, pady=16)
+        container = tk.Frame(self.root, bg="#0d0e12", padx=22, pady=18)
         container.pack(fill=tk.BOTH, expand=True)
 
         # 1. Header with Logo & Brand
-        header_frame = tk.Frame(container, bg="#09090b")
+        header_frame = tk.Frame(container, bg="#0d0e12")
         header_frame.pack(fill=tk.X, pady=(0, 10))
 
         # Logo image
@@ -113,20 +172,20 @@ class MelodyRemoteApp:
             from melody_logo_data import LOGO_PNG_BYTES
             logo_img = Image.open(io.BytesIO(LOGO_PNG_BYTES)).resize((44, 44), Image.Resampling.LANCZOS)
             self.logo_photo = ImageTk.PhotoImage(logo_img)
-            logo_lbl = tk.Label(header_frame, image=self.logo_photo, bg="#09090b")
-            logo_lbl.pack(side=tk.LEFT, padx=(0, 12))
+            logo_lbl = tk.Label(header_frame, image=self.logo_photo, bg="#0d0e12")
+            logo_lbl.pack(side=tk.LEFT, padx=(0, 14))
         except Exception:
             pass
 
-        title_box = tk.Frame(header_frame, bg="#09090b")
+        title_box = tk.Frame(header_frame, bg="#0d0e12")
         title_box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         title_lbl = tk.Label(
             title_box,
-            text="Melody Remote",
-            font=("Segoe UI", 16, "bold"),
+            text="Melody",
+            font=font_display(18, "bold"),
             fg="#ffffff",
-            bg="#09090b",
+            bg="#0d0e12",
             anchor="w",
         )
         title_lbl.pack(fill=tk.X)
@@ -134,82 +193,121 @@ class MelodyRemoteApp:
         sub_lbl = tk.Label(
             title_box,
             text="Autonomous AI Voice Copilot",
-            font=("Segoe UI", 9),
-            fg="#71717a",
-            bg="#09090b",
+            font=font_text(10, "normal"),
+            fg="#8b90a0",
+            bg="#0d0e12",
             anchor="w",
         )
         sub_lbl.pack(fill=tk.X)
 
-        # 2. Status Pill
+        # 2. Host Computer OS & Build Pill (Required for Every Computer)
+        host_info = get_computer_build_info()
+        build_frame = tk.Frame(
+            container,
+            bg="#161822",
+            padx=12,
+            pady=5,
+            highlightbackground="#232738",
+            highlightthickness=1,
+        )
+        build_frame.pack(fill=tk.X, pady=(0, 10))
+
+        build_lbl = tk.Label(
+            build_frame,
+            text=f"💻 {host_info}",
+            font=font_mono(9, "normal"),
+            fg="#a2a8bc",
+            bg="#161822",
+            anchor="center",
+        )
+        build_lbl.pack(fill=tk.X)
+
+        # 3. Status Pill
         self.status_pill = tk.Label(
             container,
             text="● Initializing secure bridge...",
-            font=("Segoe UI", 9, "bold"),
-            fg="#27b9fc",
-            bg="#102331",
-            padx=12,
+            font=font_text(10, "bold"),
+            fg="#2997ff",
+            bg="#0e1f33",
+            padx=14,
             pady=4,
             relief=tk.FLAT,
         )
-        self.status_pill.pack(pady=(0, 12))
+        self.status_pill.pack(pady=(0, 10))
 
-        # 3. QR Code Card
-        self.qr_card = tk.Frame(container, bg="#ffffff", padx=12, pady=12)
-        self.qr_card.pack(pady=(0, 8))
+        # 4. QR Code Card
+        qr_outer = tk.Frame(
+            container,
+            bg="#161822",
+            padx=1,
+            pady=1,
+            highlightbackground="#232738",
+            highlightthickness=1,
+        )
+        qr_outer.pack(pady=(0, 8))
+
+        self.qr_card = tk.Frame(qr_outer, bg="#ffffff", padx=10, pady=10)
+        self.qr_card.pack()
 
         self.qr_label = tk.Label(
             self.qr_card,
             text="Generating QR Code...",
-            font=("Segoe UI", 10),
+            font=font_text(10, "normal"),
             fg="#555555",
             bg="#ffffff",
-            width=26,
-            height=13,
+            width=24,
+            height=12,
         )
         self.qr_label.pack()
 
         scan_hint = tk.Label(
             container,
             text="Scan with your phone camera to connect",
-            font=("Segoe UI", 9),
-            fg="#a1a1aa",
-            bg="#09090b",
+            font=font_text(10, "normal"),
+            fg="#8b90a0",
+            bg="#0d0e12",
         )
-        scan_hint.pack(pady=(0, 12))
+        scan_hint.pack(pady=(0, 10))
 
-        # 4. Link & Quick Actions
-        link_card = tk.Frame(container, bg="#18181b", padx=12, pady=10)
-        link_card.pack(fill=tk.X, pady=(0, 12))
+        # 5. Link & Quick Actions
+        link_card = tk.Frame(
+            container,
+            bg="#161822",
+            padx=14,
+            pady=10,
+            highlightbackground="#232738",
+            highlightthickness=1,
+        )
+        link_card.pack(fill=tk.X, pady=(0, 10))
 
         self.url_var = tk.StringVar(value="Waiting for secure link...")
         self.url_entry = tk.Entry(
             link_card,
             textvariable=self.url_var,
-            font=("Consolas", 9),
-            fg="#27b9fc",
-            bg="#09090b",
-            readonlybackground="#09090b",
+            font=font_mono(9, "normal"),
+            fg="#2997ff",
+            bg="#0d0e12",
+            readonlybackground="#0d0e12",
             relief=tk.FLAT,
             state="readonly",
         )
-        self.url_entry.pack(fill=tk.X, pady=(0, 8), ipady=3)
+        self.url_entry.pack(fill=tk.X, pady=(0, 8), ipady=4)
 
-        btn_row = tk.Frame(link_card, bg="#18181b")
+        btn_row = tk.Frame(link_card, bg="#161822")
         btn_row.pack(fill=tk.X)
 
         self.copy_btn = tk.Button(
             btn_row,
             text="📋 Copy Link",
-            font=("Segoe UI", 9, "bold"),
+            font=font_text(10, "bold"),
             fg="#ffffff",
-            bg="#27b9fc",
-            activebackground="#0284c7",
+            bg="#0071e3",
+            activebackground="#0077ed",
             activeforeground="#ffffff",
             relief=tk.FLAT,
             cursor="hand2",
-            padx=12,
-            pady=4,
+            padx=14,
+            pady=5,
             command=self.copy_link,
         )
         self.copy_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
@@ -217,29 +315,36 @@ class MelodyRemoteApp:
         self.open_btn = tk.Button(
             btn_row,
             text="🌐 Open on PC",
-            font=("Segoe UI", 9),
-            fg="#e4e4e7",
-            bg="#27272a",
-            activebackground="#3f3f46",
+            font=font_text(10, "normal"),
+            fg="#f5f5f7",
+            bg="#202433",
+            activebackground="#2a2f42",
             activeforeground="#ffffff",
             relief=tk.FLAT,
             cursor="hand2",
-            padx=12,
-            pady=4,
+            padx=14,
+            pady=5,
             command=self.open_browser,
         )
         self.open_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 0))
 
-        # 5. Live Activity Bar
-        activity_frame = tk.Frame(container, bg="#121215", padx=10, pady=6)
+        # 6. Live Activity Bar
+        activity_frame = tk.Frame(
+            container,
+            bg="#11131a",
+            padx=10,
+            pady=5,
+            highlightbackground="#1e212d",
+            highlightthickness=1,
+        )
         activity_frame.pack(fill=tk.X, side=tk.BOTTOM)
 
         self.activity_lbl = tk.Label(
             activity_frame,
             text="Activity: Ready for commands from phone",
-            font=("Segoe UI", 8),
-            fg="#71717a",
-            bg="#121215",
+            font=font_text(9, "normal"),
+            fg="#767b8d",
+            bg="#11131a",
             anchor="w",
         )
         self.activity_lbl.pack(fill=tk.X)
@@ -259,8 +364,8 @@ class MelodyRemoteApp:
         self.url_var.set(target_url)
         self.status_pill.config(
             text="● Bridge Online (Ready to Control)",
-            fg="#4ade80",
-            bg="#0d2417",
+            fg="#30d158",
+            bg="#0e2216",
         )
         self._render_qr(target_url)
 
@@ -271,9 +376,9 @@ class MelodyRemoteApp:
             qr.add_data(url)
             qr.make(fit=True)
             img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-            img = img.resize((210, 210), Image.Resampling.NEAREST)
+            img = img.resize((200, 200), Image.Resampling.NEAREST)
             self.qr_photo = ImageTk.PhotoImage(img)
-            self.qr_label.config(image=self.qr_photo, text="", width=210, height=210)
+            self.qr_label.config(image=self.qr_photo, text="", width=200, height=200)
         except Exception as e:
             self.qr_label.config(text=f"QR Error: {e}")
 
@@ -281,8 +386,8 @@ class MelodyRemoteApp:
         if self.current_url:
             self.root.clipboard_clear()
             self.root.clipboard_append(self.current_url)
-            self.copy_btn.config(text="✓ Copied!", bg="#16a34a")
-            self.root.after(2000, lambda: self.copy_btn.config(text="📋 Copy Link", bg="#27b9fc"))
+            self.copy_btn.config(text="✓ Copied!", bg="#30d158")
+            self.root.after(2000, lambda: self.copy_btn.config(text="📋 Copy Link", bg="#0071e3"))
 
     def open_browser(self):
         if self.current_url:
@@ -302,7 +407,7 @@ class MelodyRemoteApp:
                         if last_cmd and last_cmd != "None":
                             self.activity_lbl.config(
                                 text=f"Last Command: {last_cmd[:45]}",
-                                fg="#38bdf8",
+                                fg="#2997ff",
                             )
             except Exception:
                 pass
@@ -365,4 +470,5 @@ def main():
     root.mainloop()
 
 
-main()
+if __name__ == "__main__":
+    main()
