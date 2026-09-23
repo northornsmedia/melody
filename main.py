@@ -91,7 +91,9 @@ def run_text_mode():
             break
 
 def run_voice_mode(engine: str = DEFAULT_ENGINE, device=None, ui=None, energy_threshold=None):
+    from gui import set_active_ui
     ui = ui or NullUI()
+    set_active_ui(ui)
     if engine == "azure":
         run_voice_azure(device=device, ui=ui)
     elif engine == "groq":
@@ -753,8 +755,9 @@ def main():
     if args.text:
         run_text_mode()
     elif args.gui:
-        from gui import CardUI
+        from gui import CardUI, set_active_ui
         ui = CardUI()
+        set_active_ui(ui)
         t = threading.Thread(target=run_voice_mode,
                              kwargs={"engine": args.engine, "device": args.device, "ui": ui,
                                      "energy_threshold": args.threshold},

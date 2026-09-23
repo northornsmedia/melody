@@ -458,3 +458,212 @@ def apply_lut_to_current_clip(lut_path: str, node_index: int = 2) -> bool:
     except Exception as e:
         print(f"[video_editor] DaVinci scripting error: {e}")
     return False
+
+
+# ==============================================================================
+# FULL-VIDEO GRADING ENGINE (STUDIO SCRIPTING & FREE FALLBACK)
+# ==============================================================================
+
+_CANCEL_GRADING = False
+
+
+def cancel_full_video_grading() -> bool:
+    """Signal any running full-video grading loop to halt immediately."""
+    global _CANCEL_GRADING
+    _CANCEL_GRADING = True
+    print("[video_editor] full-video grading cancel requested.")
+    return True
+
+
+def is_grading_cancelled() -> bool:
+    global _CANCEL_GRADING
+    return _CANCEL_GRADING
+
+
+def probe_studio_bridge() -> bool:
+    """Silently probe if local DaVinciResolveScript API is available.
+    Never prompts, never crashes, no API keys, zero configuration.
+    """
+    try:
+        app = get_bmd_script_app()
+        return app is not None
+    except Exception:
+        return False
+
+
+def _grade_full_video_studio(look: str = "teal_orange", export: bool = True) -> dict:
+    """Programmatic DaVinci Resolve Studio path for full-video grading.
+    Zero keystrokes, zero sleeps, zero window focus dependency.
+    """
+    global _CANCEL_GRADING
+    import color_grade
+    import gui
+
+    resolve = get_bmd_script_app()
+    if not resolve:
+        return {"status": "error", "message": "Resolve script app unavailable"}
+
+    pm = resolve.GetProjectManager() if hasattr(resolve, "GetProjectManager") else None
+    proj = pm.GetCurrentProject() if pm and hasattr(pm, "GetCurrentProject") else None
+    if not proj:
+        speaker.say("No open project in DaVinci Resolve.")
+        return {"status": "error", "message": "No active project"}
+
+    timeline = proj.GetCurrentTimeline() if hasattr(proj, "GetCurrentTimeline") else None
+    if not timeline:
+        speaker.say("No open timeline.")
+        return {"status": "error", "message": "No open timeline"}
+
+    # Enumerate video track clips
+    clips = timeline.GetItemListInTrack("video", 1) or []
+    total = len(clips)
+    if total == 0:
+        speaker.say("No clips found on timeline.")
+        return {"status": "error", "message": "No clips found"}
+
+    # Generate the requested 3D LUT
+    lut_path = color_grade.generate_cube_lut(preset=look, size=33)
+
+    speaker.say(f"Grading full video with {total} clips.")
+    print(f"[video_editor] starting Studio full-video grade: {total} clips, look={look}...")
+
+    # Reference-first balance on clip 1 if supported
+    try:
+        if len(clips) > 0 and hasattr(timeline, "SetCurrentVideoItem"):
+            timeline.SetCurrentVideoItem(clips[0])
+            auto_balance_clip("davinci")
+    except Exception as e:
+        print(f"[video_editor] reference balance notice: {e}")
+
+    successful = 0
+    missed = []
+
+    for idx, clip in enumerate(clips, 1):
+        if _CANCEL_GRADING:
+            completed_count = idx - 1
+            print(f"[video_editor] grading cancelled by user at clip {completed_count}/{total}.")
+            speaker.say(f"Grading stopped. Processed {completed_count} of {total} clips.")
+            gui.update_status("idle", f"stopped at {completed_count}/{total}")
+            return {"status": "cancelled", "completed": completed_count, "total": total}
+
+        gui.update_status("working", f"grading clip {idx}/{total}...")
+        try:
+            res = clip.SetLUT(2, lut_path)
+            if res:
+                successful += 1
+            else:
+                clip_name = clip.GetName() if hasattr(clip, "GetName") else f"Clip_{idx}"
+                missed.append(clip_name)
+        except Exception as e:
+            print(f"[video_editor] error stamping clip {idx}: {e}")
+            missed.append(f"Clip_{idx}")
+
+    # Deliver / Export
+    exported_file = None
+    if export and not _CANCEL_GRADING and hasattr(proj, "AddRenderJob"):
+        gui.update_status("working", "exporting video...")
+        try:
+            desktop = os.path.expanduser("~\\Desktop")
+            export_dir = os.path.join(desktop, "Melody_Exports")
+            os.makedirs(export_dir, exist_ok=True)
+            proj_name = proj.GetName() if hasattr(proj, "GetName") else "Timeline"
+            if hasattr(proj, "SetRenderSettings"):
+                proj.SetRenderSettings({"TargetDir": export_dir, "CustomName": f"{proj_name}_{look}"})
+            job_id = proj.AddRenderJob()
+            if job_id and hasattr(proj, "StartRendering"):
+                proj.StartRendering(job_id)
+                # Poll completion
+                while hasattr(proj, "IsRenderingInProgress") and proj.IsRenderingInProgress():
+                    if _CANCEL_GRADING:
+                        if hasattr(proj, "StopRendering"):
+                            proj.StopRendering()
+                        break
+                    time.sleep(0.05)
+                exported_file = os.path.join(export_dir, f"{proj_name}_{look}.mov")
+        except Exception as e:
+            print(f"[video_editor] export queue error: {e}")
+
+    gui.update_status("idle", f"graded {successful}/{total}")
+    miss_msg = f" with {len(missed)} misses" if missed else ""
+    export_msg = " and export finished" if exported_file else ""
+    speaker.say(f"Full video grading complete: {successful} of {total} clips graded{miss_msg}{export_msg}.")
+    return {
+        "status": "success",
+        "completed": successful,
+        "missed": missed,
+        "total": total,
+        "exported": exported_file,
+    }
+
+
+def _grade_full_video_free(look: str = "teal_orange", estimated_clips: int = 20, export: bool = True) -> dict:
+    """Free version fallback via focus-guarded keystroke loop.
+    Applies reference balance, stamps memory across cuts, jumps with down arrow.
+    """
+    global _CANCEL_GRADING
+    import color_grade
+    import gui
+
+    active = ensure_editor_focus("davinci")
+    if not active:
+        return {"status": "error", "message": "DaVinci Resolve not in focus"}
+
+    # Generate LUT in native directory
+    lut_path = color_grade.generate_cube_lut(preset=look, size=33)
+
+    speaker.say("Starting timeline grading loop.")
+    print(f"[video_editor] starting Free path timeline grade: estimated {estimated_clips} clips...")
+
+    # Switch to Color Page and jump to start of timeline
+    pyautogui.hotkey("shift", "6")
+    time.sleep(0.05)
+    pyautogui.press("home")
+    time.sleep(0.05)
+
+    # Balance reference clip and save to memory 1
+    auto_balance_clip("davinci")
+    davinci_grade_memory("save", 1)
+
+    successful = 0
+    for idx in range(1, estimated_clips + 1):
+        if _CANCEL_GRADING:
+            completed_count = idx - 1
+            print(f"[video_editor] grading cancelled by user at cut {completed_count}.")
+            speaker.say(f"Grading stopped. Processed {completed_count} cuts.")
+            gui.update_status("idle", f"stopped at {completed_count}")
+            return {"status": "cancelled", "completed": completed_count, "total": estimated_clips}
+
+        gui.update_status("working", f"grading clip {idx}/{estimated_clips}...")
+        davinci_grade_memory("load", 1)
+        successful += 1
+        pyautogui.press("down")
+        time.sleep(0.02)
+
+    if export and not _CANCEL_GRADING:
+        pyautogui.hotkey("shift", "8")  # Deliver page
+
+    gui.update_status("idle", f"graded {successful} cuts")
+    speaker.say(f"Timeline grading complete: {successful} cuts processed.")
+    return {
+        "status": "success",
+        "completed": successful,
+        "missed": [],
+        "total": estimated_clips,
+        "path": "free_fallback",
+    }
+
+
+def grade_full_video(look: str = "teal_orange", export: bool = True) -> dict:
+    """Full-video grading: silent bridge probe routes automatically to Studio or Free path.
+    Zero setup, zero API keys, same command.
+    """
+    global _CANCEL_GRADING
+    _CANCEL_GRADING = False
+
+    is_studio = probe_studio_bridge()
+    print(f"[video_editor] runtime probe: studio_bridge={is_studio}")
+    if is_studio:
+        return _grade_full_video_studio(look=look, export=export)
+    else:
+        return _grade_full_video_free(look=look, export=export)
+

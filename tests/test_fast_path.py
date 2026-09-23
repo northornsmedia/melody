@@ -856,6 +856,139 @@ class VideoEditorTests(unittest.TestCase):
             self.assertTrue(video_editor.apply_lut_to_current_clip(r"C:\test.cube", node_index=2))
             mock_clip.SetLUT.assert_called_with(2, r"C:\test.cube")
 
+    def _create_mock_studio_setup(self, clip_count=40, fail_clip_indices=None):
+        fail_indices = set(fail_clip_indices or [])
+        clips = []
+        for i in range(1, clip_count + 1):
+            clip = MagicMock()
+            clip.GetName.return_value = f"Clip_{i:02d}"
+            if i in fail_indices:
+                clip.SetLUT.return_value = False
+            else:
+                clip.SetLUT.return_value = True
+            clips.append(clip)
+
+        mock_resolve = MagicMock()
+        mock_pm = MagicMock()
+        mock_proj = MagicMock()
+        mock_tl = MagicMock()
+
+        mock_resolve.GetProjectManager.return_value = mock_pm
+        mock_pm.GetCurrentProject.return_value = mock_proj
+        mock_proj.GetCurrentTimeline.return_value = mock_tl
+        mock_proj.GetName.return_value = "Commercial_Cut"
+        mock_tl.GetItemListInTrack.return_value = clips
+        mock_proj.AddRenderJob.return_value = "job_1"
+        mock_proj.IsRenderingInProgress.side_effect = [True, False]
+
+        return mock_resolve, mock_proj, mock_tl, clips
+
+    def test_full_video_grading_studio_40_clips_success(self):
+        import video_editor
+        mock_resolve, mock_proj, mock_tl, clips = self._create_mock_studio_setup(40)
+
+        with patch("video_editor.get_bmd_script_app", return_value=mock_resolve), \
+                patch("speaker.say"), \
+                patch("color_grade.generate_cube_lut", return_value=r"C:\test.cube"):
+            res = video_editor.grade_full_video(look="hollywood_kodak2383", export=True)
+            self.assertEqual(res["status"], "success")
+            self.assertEqual(res["completed"], 40)
+            self.assertEqual(len(res["missed"]), 0)
+            self.assertIsNotNone(res["exported"])
+            for clip in clips:
+                clip.SetLUT.assert_called_with(2, r"C:\test.cube")
+            mock_proj.AddRenderJob.assert_called_once()
+            mock_proj.StartRendering.assert_called_with("job_1")
+
+    def test_full_video_grading_per_clip_failure_resilience(self):
+        import video_editor
+        mock_resolve, mock_proj, mock_tl, clips = self._create_mock_studio_setup(40, fail_clip_indices=[5, 15])
+
+        with patch("video_editor.get_bmd_script_app", return_value=mock_resolve), \
+                patch("speaker.say"), \
+                patch("color_grade.generate_cube_lut", return_value=r"C:\test.cube"):
+            res = video_editor.grade_full_video(look="teal_orange", export=False)
+            self.assertEqual(res["status"], "success")
+            self.assertEqual(res["completed"], 38)
+            self.assertEqual(res["missed"], ["Clip_05", "Clip_15"])
+            self.assertEqual(len(clips), 40)
+            for clip in clips:
+                clip.SetLUT.assert_called_once()
+
+    def test_full_video_grading_cancel_mid_run(self):
+        import video_editor
+        mock_resolve, mock_proj, mock_tl, clips = self._create_mock_studio_setup(40)
+
+        def side_effect_set_lut(node, path):
+            if side_effect_set_lut.call_count == 12:
+                video_editor.cancel_full_video_grading()
+            side_effect_set_lut.call_count += 1
+            return True
+        side_effect_set_lut.call_count = 1
+
+        for c in clips:
+            c.SetLUT.side_effect = side_effect_set_lut
+
+        with patch("video_editor.get_bmd_script_app", return_value=mock_resolve), \
+                patch("speaker.say"), \
+                patch("color_grade.generate_cube_lut", return_value=r"C:\test.cube"):
+            res = video_editor.grade_full_video(look="bollywood_golden_hour")
+            self.assertEqual(res["status"], "cancelled")
+            self.assertEqual(res["completed"], 12)
+            self.assertEqual(res["total"], 40)
+
+    def test_full_video_grading_studio_absent_takes_free_path(self):
+        import video_editor
+        with patch("video_editor.probe_studio_bridge", return_value=False), \
+                patch("video_editor.ensure_editor_focus", return_value="davinci"), \
+                patch("pyautogui.hotkey") as mock_hotkey, \
+                patch("pyautogui.press") as mock_press, \
+                patch("speaker.say"), \
+                patch("color_grade.generate_cube_lut", return_value=r"C:\test.cube"):
+            res = video_editor.grade_full_video(look="teal_orange", export=True)
+            self.assertEqual(res["status"], "success")
+            self.assertEqual(res.get("path"), "free_fallback")
+            self.assertGreaterEqual(mock_press.call_count, 10)
+            mock_hotkey.assert_any_call("shift", "8")
+
+    def test_full_video_grading_no_timeline(self):
+        import video_editor
+        mock_resolve = MagicMock()
+        mock_pm = MagicMock()
+        mock_proj = MagicMock()
+        mock_resolve.GetProjectManager.return_value = mock_pm
+        mock_pm.GetCurrentProject.return_value = mock_proj
+        mock_proj.GetCurrentTimeline.return_value = None
+
+        with patch("video_editor.get_bmd_script_app", return_value=mock_resolve), \
+                patch("speaker.say") as mock_say:
+            res = video_editor.grade_full_video()
+            self.assertEqual(res["status"], "error")
+            mock_say.assert_called_with("No open timeline.")
+
+    def test_full_video_grading_voice_intents(self):
+        with patch("actions.do_video_edit", return_value=True) as mock_edit:
+            self.assertTrue(actions.try_fast_local_intent("grade this full video"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "teal_orange"})
+
+            self.assertTrue(actions.try_fast_local_intent("grade this video with kodak 2383"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "kodak 2383"})
+
+            self.assertTrue(actions.try_fast_local_intent("grade timeline"))
+            mock_edit.assert_called_with({"op": "grade_full_video", "look": "teal_orange"})
+
+            self.assertTrue(actions.try_fast_local_intent("stop grading"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
+
+            self.assertTrue(actions.try_fast_local_intent("cancel grading"))
+            mock_edit.assert_called_with({"op": "stop_grading"})
+
+            # Hinglish & Hindi
+            self.assertTrue(actions.try_fast_local_intent("poora video grade karo"))
+            self.assertTrue(actions.try_fast_local_intent("grading roko"))
+            self.assertTrue(actions.try_fast_local_intent("पूरा वीडियो ग्रेड करो"))
+            self.assertTrue(actions.try_fast_local_intent("ग्रेडिंग रोको"))
+
     def test_universal_3d_cube_lut_generator(self):
         import color_grade
         import tempfile

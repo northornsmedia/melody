@@ -878,6 +878,13 @@ def do_video_edit(action: dict) -> bool:
             return video_editor.davinci_grade_memory("load", mem)
         elif op in ("revert", "undo_grade", "revert_grade"):
             return video_editor.revert_grade(editor=editor)
+        elif op in ("grade_full_video", "grade_full", "grade_timeline"):
+            look = str(action.get("look", "teal_orange")).strip()
+            return video_editor.grade_full_video(look=look)
+        elif op in ("stop_grading", "cancel_grading"):
+            video_editor.cancel_full_video_grading()
+            speaker.say("Stopping grading.")
+            return True
         else:
             return video_editor.cut_clip(editor=editor)
     except Exception as e:
@@ -1993,6 +2000,39 @@ def try_fast_local_intent(text: str, raw: str = None):
         else:
             look = "teal_orange"
         do_color_grade({"look": look})
+        return True
+
+    # 17. Full-Video Grading & Stop Grading
+    m = re.match(
+        r"^(?:please\s+)?(?:grade\s+(?:this\s+)?(?:full\s+)?video(?:\s+with\s+(.+))?|grade\s+timeline(?:\s+with\s+(.+))?)$",
+        text,
+        re.IGNORECASE,
+    )
+    if m:
+        look = (m.group(1) or m.group(2) or "teal_orange").strip().lower()
+        do_video_edit({"op": "grade_full_video", "look": look})
+        return True
+
+    if re.match(r"^(?:please\s+)?(?:stop\s+grading|cancel\s+grading|halt\s+grading)$", text, re.IGNORECASE):
+        do_video_edit({"op": "stop_grading"})
+        return True
+
+    m = re.match(r"^(?:kripya\s+|zara\s+)?(?:poora\s+video|full\s+video|timeline)\s+grade\s*karo(?:\s+(.+)\s+ke\s+saath)?$", text, re.IGNORECASE)
+    if m:
+        look = (m.group(1) or "teal_orange").strip().lower()
+        do_video_edit({"op": "grade_full_video", "look": look})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?grading\s+(?:roko|band\s*karo|cancel\s*karo)$", text, re.IGNORECASE):
+        do_video_edit({"op": "stop_grading"})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:पूरा\s+वीडियो\s*ग्रेड\s*करो|टाइमलाइन\s*ग्रेड\s*करो)$", text):
+        do_video_edit({"op": "grade_full_video", "look": "teal_orange"})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?ग्रेडिंग\s*(?:रोको|बंद\s*करो)$", text):
+        do_video_edit({"op": "stop_grading"})
         return True
 
     m = re.match(r"^(?:bring up|fire up|open up|pull up|show me)\s+(.+)$", text)

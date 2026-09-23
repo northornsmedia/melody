@@ -123,3 +123,21 @@ class CardUI:
 class NullUI:
     def update(self, *a, **k):
         pass
+
+
+_ACTIVE_UI = None
+
+
+def set_active_ui(ui):
+    global _ACTIVE_UI
+    _ACTIVE_UI = ui
+
+
+def update_status(state, text=""):
+    """Update active card UI from any engine/thread safely."""
+    global _ACTIVE_UI
+    if _ACTIVE_UI and hasattr(_ACTIVE_UI, "update"):
+        try:
+            _ACTIVE_UI.update(state, text)
+        except Exception:
+            pass
