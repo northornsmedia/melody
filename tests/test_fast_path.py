@@ -1530,6 +1530,72 @@ class FlexibleSmartArchitectureTests(unittest.TestCase):
             mock_open.assert_called_with("notepad")
 
 
+class ClipboardVerificationTests(unittest.TestCase):
+    """Tests for verified clipboard copy/cut operations with ask_user fallback."""
+
+    def test_copy_this_selected_text_silently_succeeds(self):
+        clip_states = ["old_clip", "newly selected text"]
+        def _mock_paste():
+            if clip_states:
+                return clip_states.pop(0)
+            return "newly selected text"
+
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("pyperclip.paste", side_effect=_mock_paste), \
+             patch("actions.speaker.say") as mock_say, \
+             patch("actions.ask_user") as mock_ask:
+            res = actions.parse_and_run("copy this")
+            self.assertTrue(res)
+            mock_hotkey.assert_called_with("ctrl", "c")
+            mock_say.assert_called_with("Copied")
+            mock_ask.assert_not_called()
+
+    def test_copy_this_empty_selection_asks_user(self):
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("pyperclip.paste", return_value="old_clip"), \
+             patch("actions.speaker.say") as mock_say, \
+             patch("actions.ask_user") as mock_ask:
+            res = actions.parse_and_run("copy this")
+            self.assertTrue(res)
+            mock_hotkey.assert_called_with("ctrl", "c")
+            mock_say.assert_not_called()
+            mock_ask.assert_called_once_with(
+                "Nothing was selected — select the text, or tell me what to copy.",
+                context="copy_target"
+            )
+
+    def test_cut_this_selected_text_silently_succeeds(self):
+        clip_states = ["old_clip", "cut text"]
+        def _mock_paste():
+            if clip_states:
+                return clip_states.pop(0)
+            return "cut text"
+
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("pyperclip.paste", side_effect=_mock_paste), \
+             patch("actions.speaker.say") as mock_say, \
+             patch("actions.ask_user") as mock_ask:
+            res = actions.parse_and_run("cut this")
+            self.assertTrue(res)
+            mock_hotkey.assert_called_with("ctrl", "x")
+            mock_say.assert_called_with("Cut")
+            mock_ask.assert_not_called()
+
+    def test_cut_this_empty_selection_asks_user(self):
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("pyperclip.paste", return_value="old_clip"), \
+             patch("actions.speaker.say") as mock_say, \
+             patch("actions.ask_user") as mock_ask:
+            res = actions.parse_and_run("cut this")
+            self.assertTrue(res)
+            mock_hotkey.assert_called_with("ctrl", "x")
+            mock_say.assert_not_called()
+            mock_ask.assert_called_once_with(
+                "Nothing was selected — select the text, or tell me what to copy.",
+                context="cut_target"
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -1099,8 +1099,31 @@ def do_clipboard(op: str, text: str = ""):
             print(f"[melody] copied: {text[:60]!r}")
             speaker.say("Copied")
         else:
+            initial_clip = None
+            try:
+                initial_clip = pyperclip.paste()
+            except Exception:
+                pass
             pyautogui.hotkey("ctrl", "c")
-            speaker.say("Copied")
+            time.sleep(0.01)
+            from verification import verify_clipboard
+            if verify_clipboard(initial_clip):
+                speaker.say("Copied")
+            else:
+                ask_user("Nothing was selected — select the text, or tell me what to copy.", context="copy_target")
+    elif op == "cut":
+        initial_clip = None
+        try:
+            initial_clip = pyperclip.paste()
+        except Exception:
+            pass
+        pyautogui.hotkey("ctrl", "x")
+        time.sleep(0.01)
+        from verification import verify_clipboard
+        if verify_clipboard(initial_clip):
+            speaker.say("Cut")
+        else:
+            ask_user("Nothing was selected — select the text, or tell me what to copy.", context="cut_target")
     elif op == "paste":
         pyautogui.hotkey("ctrl", "v")
     elif op == "select_all":
@@ -1112,8 +1135,6 @@ def do_clipboard(op: str, text: str = ""):
     elif op == "save":
         pyautogui.hotkey("ctrl", "s")
         speaker.say("Saved")
-    elif op == "cut":
-        pyautogui.hotkey("ctrl", "x")
 
 def do_system(op: str, arg: str = ""):
     """System media, audio, window layout controls."""
@@ -3067,9 +3088,11 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         do_file_write(m.group(1), m.group(2) or "")
         return True
 
-    # clipboard operations: "copy", "paste", "select all", "undo", "redo", "save"
-    if text in ("copy", "copy that", "copy this", "copy text"):
+    # clipboard operations: "copy", "paste", "select all", "undo", "redo", "save", "cut"
+    if text in ("copy", "copy that", "copy this", "copy text", "isko copy karo", "ye copy karo", "copy karo"):
         do_clipboard("copy"); return True
+    if text in ("cut", "cut that", "cut this", "cut text", "isko cut karo", "ye cut karo", "cut karo"):
+        do_clipboard("cut"); return True
     if text in ("paste", "paste that", "paste this", "paste here"):
         do_clipboard("paste"); return True
     if text in ("select all", "select everything", "highlight all"):
