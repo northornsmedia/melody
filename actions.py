@@ -863,6 +863,19 @@ def do_video_edit(action: dict) -> bool:
             return video_editor.premiere_open_lumetri()
         elif op in ("toggle_fx", "fx"):
             return video_editor.premiere_toggle_fx()
+        elif op in ("auto_balance", "balance", "auto_color"):
+            return video_editor.auto_balance_clip(editor=editor)
+        elif op in ("node_tree", "cinema_nodes", "prepare_grade"):
+            look = str(action.get("look", "hollywood"))
+            return video_editor.setup_cinema_node_tree(look=look, editor=editor)
+        elif op in ("shot_match", "match_shot"):
+            return video_editor.shot_match_clip(editor=editor)
+        elif op in ("save_memory", "grade_memory_save"):
+            mem = int(action.get("memory", 1))
+            return video_editor.davinci_grade_memory("save", mem)
+        elif op in ("load_memory", "grade_memory_load", "apply_memory"):
+            mem = int(action.get("memory", 1))
+            return video_editor.davinci_grade_memory("load", mem)
         else:
             return video_editor.cut_clip(editor=editor)
     except Exception as e:
@@ -1865,19 +1878,105 @@ def try_fast_local_intent(text: str, raw: str = None):
         do_video_edit({"op": "lumetri"})
         return True
 
-    # 12. Universal 3D .cube Color LUT Presets
-    m = re.match(r"^(?:please\s+)?(?:apply|generate|create)\s+(teal\s+and\s+orange|warm\s+vintage|vintage|moody(?:\s+dark)?|black\s+and\s+white|bw|clean(?:\s+rec709)?)\s+(?:lut|color\s+grade|look)$", text, re.IGNORECASE)
+    # 12. Adaptive Auto-Color & Shot Balancing (Per-Clip)
+    if re.match(r"^(?:please\s+)?(?:auto\s+balance(?:\s+clip)?|balance\s+(?:this\s+)?clip|auto\s+color(?:\s+clip)?|normalize\s+clip|balance\s+shot)$", text, re.IGNORECASE):
+        do_video_edit({"op": "auto_balance"})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:clip\s+balance\s*karo|auto\s+color\s*karo|color\s+balance\s*karo|shot\s+balance\s*karo)$", text, re.IGNORECASE):
+        do_video_edit({"op": "auto_balance"})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:क्लिप\s+बैलेंस\s*करो|ऑटो\s+कलर\s*करो|शॉट\s+बैलेंस\s*करो)$", text):
+        do_video_edit({"op": "auto_balance"})
+        return True
+
+    # 13. Cinema Multi-Node Tree Setup (Hollywood Pipeline)
+    m = re.match(r"^(?:please\s+)?(?:setup|prepare|create)\s+(?:cinema\s+)?(?:node\s+tree|nodes|grade\s+pipeline)(?:\s+for\s+(.+))?$", text, re.IGNORECASE)
+    if m:
+        look = m.group(1).strip() if m.group(1) else "hollywood"
+        do_video_edit({"op": "node_tree", "look": look})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:cinema\s+node\s+tree\s+banao|cinema\s+nodes\s+setup\s*karo|node\s+tree\s+banao)$", text, re.IGNORECASE):
+        do_video_edit({"op": "node_tree", "look": "hollywood"})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:सिनेमा\s+नोड\s+ट्री\s*बनाओ|नोड\s+ट्री\s*तैयार\s*करो)$", text):
+        do_video_edit({"op": "node_tree", "look": "hollywood"})
+        return True
+
+    # 14. Shot-to-Shot Matching
+    if re.match(r"^(?:please\s+)?(?:match\s+shot|shot\s+match|match\s+(?:this\s+)?clip(?:\s+to\s+reference)?|match\s+to\s+prev(?:ious)?\s+clip)$", text, re.IGNORECASE):
+        do_video_edit({"op": "shot_match"})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:shot\s+match\s*karo|clip\s+match\s*karo|previous\s+clip\s+se\s+match\s*karo)$", text, re.IGNORECASE):
+        do_video_edit({"op": "shot_match"})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:शॉट\s+मैच\s*करो|क्लिप\s+मैच\s*करो)$", text):
+        do_video_edit({"op": "shot_match"})
+        return True
+
+    # 15. DaVinci Grade Memories (1..8)
+    m = re.match(r"^(?:please\s+)?save\s+grade(?:\s+memory)?(?:\s+([1-8]))?$", text, re.IGNORECASE)
+    if m:
+        num = int(m.group(1)) if m.group(1) else 1
+        do_video_edit({"op": "save_memory", "memory": num})
+        return True
+
+    m = re.match(r"^(?:please\s+)?(?:load|apply|recall)\s+grade(?:\s+memory)?(?:\s+([1-8]))?$", text, re.IGNORECASE)
+    if m:
+        num = int(m.group(1)) if m.group(1) else 1
+        do_video_edit({"op": "load_memory", "memory": num})
+        return True
+
+    m = re.match(r"^(?:kripya\s+|zara\s+)?grade\s+memory\s+([1-8])\s+(?:save|load|lagao)\s*karo$", text, re.IGNORECASE)
+    if m:
+        num = int(m.group(1))
+        op = "save_memory" if "save" in text.lower() else "load_memory"
+        do_video_edit({"op": op, "memory": num})
+        return True
+
+    # 16. Hollywood & Bollywood 3D LUT Presets
+    m = re.match(
+        r"^(?:please\s+)?(?:apply|generate|create)\s+"
+        r"(kodak\s+2383|kodak|bleach\s+bypass|cyberpunk|blockbuster|teal\s+and\s+orange|"
+        r"bollywood\s+golden(?:\s+hour)?|golden\s+hour|masala(?:\s+vibrant)?|gritty\s+action|action|"
+        r"sony\s+slog3|slog3|apple\s+log|arri\s+logc|warm\s+vintage|vintage|moody(?:\s+dark)?|black\s+and\s+white|bw|clean(?:\s+rec709)?)"
+        r"\s+(?:lut|color\s+grade|look|transform)$",
+        text,
+        re.IGNORECASE,
+    )
     if m:
         do_color_grade({"look": m.group(1).lower()})
         return True
 
-    m = re.match(r"^(?:kripya\s+|zara\s+)?(teal\s+and\s+orange|vintage|moody|bw|black\s+and\s+white|cinematic)\s+lut\s+(?:lagao|banao|apply\s*karo|generate\s*karo)$", text, re.IGNORECASE)
+    m = re.match(
+        r"^(?:kripya\s+|zara\s+)?"
+        r"(kodak\s+2383|kodak|bleach\s+bypass|cyberpunk|golden\s+hour|bollywood\s+golden|masala|action|gritty\s+action|slog3|apple\s+log|teal\s+and\s+orange|vintage|moody|bw|black\s+and\s+white|cinematic)"
+        r"\s+lut\s+(?:lagao|banao|apply\s*karo|generate\s*karo)$",
+        text,
+        re.IGNORECASE,
+    )
     if m:
         do_color_grade({"look": m.group(1).lower()})
         return True
 
-    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:सिनेमैटिक|विंटेज|टील\s+ऑरेंज)\s+लट\s+(?:बनाओ|लगाओ)$", text):
-        look = "warm_vintage" if "विंटेज" in text else "teal_orange"
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:कोडक|गोल्डन\s*ऑवर|मसाला|एक्शन|सिनेमैटिक|विंटेज|टील\s+ऑरेंज)\s+लट\s+(?:बनाओ|लगाओ)$", text):
+        if "कोडक" in text:
+            look = "kodak 2383"
+        elif "गोल्डन" in text:
+            look = "golden hour"
+        elif "मसाला" in text:
+            look = "masala"
+        elif "एक्शन" in text:
+            look = "action"
+        elif "विंटेज" in text:
+            look = "warm_vintage"
+        else:
+            look = "teal_orange"
         do_color_grade({"look": look})
         return True
 

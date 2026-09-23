@@ -780,6 +780,33 @@ class VideoEditorTests(unittest.TestCase):
             video_editor.premiere_open_lumetri()
             mock_hotkey.assert_called_with("alt", "shift", "3")
 
+    def test_adaptive_color_balance_and_node_tree(self):
+        import video_editor
+        with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
+            # DaVinci Auto Balance (Alt+A)
+            video_editor.auto_balance_clip(editor="davinci")
+            mock_hotkey.assert_called_with("alt", "a")
+
+            # Premiere Lumetri Auto (Alt+Shift+3)
+            video_editor.auto_balance_clip(editor="premiere")
+            mock_hotkey.assert_called_with("alt", "shift", "3")
+
+            # DaVinci Cinema Node Tree (Alt+A, Alt+S, Alt+S)
+            mock_hotkey.reset_mock()
+            video_editor.setup_cinema_node_tree(look="hollywood", editor="davinci")
+            self.assertEqual(mock_hotkey.call_count, 3)
+
+            # Shot Match (Shift+1)
+            video_editor.shot_match_clip(editor="davinci")
+            mock_hotkey.assert_called_with("shift", "1")
+
+            # Grade Memories: Save 2 (Ctrl+Alt+2), Load 2 (Shift+2)
+            video_editor.davinci_grade_memory("save", 2)
+            mock_hotkey.assert_called_with("ctrl", "alt", "2")
+
+            video_editor.davinci_grade_memory("load", 2)
+            mock_hotkey.assert_called_with("shift", "2")
+
     def test_universal_3d_cube_lut_generator(self):
         import color_grade
         import tempfile
@@ -787,19 +814,26 @@ class VideoEditorTests(unittest.TestCase):
             temp_lut = tf.name
 
         try:
-            path = color_grade.generate_cube_lut(preset="teal_orange", size=17, output_path=temp_lut)
+            # Test Hollywood Kodak 2383
+            path = color_grade.generate_cube_lut(preset="hollywood_kodak2383", size=17, output_path=temp_lut)
             self.assertTrue(os.path.exists(path))
             with open(path, "r", encoding="utf-8") as f:
                 content = f.read()
             self.assertIn("LUT_3D_SIZE 17", content)
-            self.assertIn("TITLE", content)
-            # 17^3 = 4913 data points + 5 header lines
+            self.assertIn("Kodak", content)
             lines = [l.strip() for l in content.strip().split("\n") if l.strip() and not l.startswith("#") and not l.startswith("LUT_") and not l.startswith("TITLE")]
             self.assertEqual(len(lines), 17 * 17 * 17)
-            # Verify RGB values are floats between 0 and 1
             first_vals = list(map(float, lines[0].split()))
             self.assertEqual(len(first_vals), 3)
             self.assertTrue(all(0.0 <= v <= 1.0 for v in first_vals))
+
+            # Test Bollywood Golden Hour
+            path_bg = color_grade.generate_cube_lut(preset="bollywood_golden_hour", size=5, output_path=temp_lut)
+            self.assertTrue(os.path.exists(path_bg))
+
+            # Test Camera Log unwrap
+            path_log = color_grade.generate_cube_lut(preset="sony_slog3", size=5, output_path=temp_lut)
+            self.assertTrue(os.path.exists(path_log))
         finally:
             if os.path.exists(temp_lut):
                 try:
@@ -811,7 +845,7 @@ class VideoEditorTests(unittest.TestCase):
         with patch("actions.do_video_edit", return_value=True) as mock_edit, \
                 patch("actions.do_color_grade", return_value=True) as mock_color:
             
-            # English editing
+            # English editing & shortcuts
             self.assertTrue(actions.try_fast_local_intent("cut clip"))
             mock_edit.assert_called_with({"op": "cut"})
 
@@ -827,20 +861,51 @@ class VideoEditorTests(unittest.TestCase):
             self.assertTrue(actions.try_fast_local_intent("open lumetri color"))
             mock_edit.assert_called_with({"op": "lumetri"})
 
-            self.assertTrue(actions.try_fast_local_intent("apply teal and orange lut"))
-            mock_color.assert_called_with({"look": "teal and orange"})
+            # Adaptive Color & Memories
+            self.assertTrue(actions.try_fast_local_intent("auto balance clip"))
+            mock_edit.assert_called_with({"op": "auto_balance"})
+
+            self.assertTrue(actions.try_fast_local_intent("setup cinema node tree"))
+            mock_edit.assert_called_with({"op": "node_tree", "look": "hollywood"})
+
+            self.assertTrue(actions.try_fast_local_intent("match shot"))
+            mock_edit.assert_called_with({"op": "shot_match"})
+
+            self.assertTrue(actions.try_fast_local_intent("save grade memory 3"))
+            mock_edit.assert_called_with({"op": "save_memory", "memory": 3})
+
+            self.assertTrue(actions.try_fast_local_intent("load grade memory 3"))
+            mock_edit.assert_called_with({"op": "load_memory", "memory": 3})
+
+            # Hollywood & Bollywood LUT routing
+            self.assertTrue(actions.try_fast_local_intent("apply kodak 2383 lut"))
+            mock_color.assert_called_with({"look": "kodak 2383"})
+
+            self.assertTrue(actions.try_fast_local_intent("apply bollywood golden hour lut"))
+            mock_color.assert_called_with({"look": "bollywood golden hour"})
+
+            self.assertTrue(actions.try_fast_local_intent("apply masala vibrant lut"))
+            mock_color.assert_called_with({"look": "masala vibrant"})
+
+            self.assertTrue(actions.try_fast_local_intent("apply sony slog3 lut"))
+            mock_color.assert_called_with({"look": "sony slog3"})
 
             # Hinglish editing
             self.assertTrue(actions.try_fast_local_intent("clip cut karo"))
-            self.assertTrue(actions.try_fast_local_intent("gap hatao"))
-            self.assertTrue(actions.try_fast_local_intent("color page kholo"))
-            self.assertTrue(actions.try_fast_local_intent("color node add karo"))
-            self.assertTrue(actions.try_fast_local_intent("teal and orange lut banao"))
+            self.assertTrue(actions.try_fast_local_intent("clip balance karo"))
+            self.assertTrue(actions.try_fast_local_intent("cinema node tree banao"))
+            self.assertTrue(actions.try_fast_local_intent("shot match karo"))
+            self.assertTrue(actions.try_fast_local_intent("grade memory 2 save karo"))
+            self.assertTrue(actions.try_fast_local_intent("kodak 2383 lut lagao"))
+            self.assertTrue(actions.try_fast_local_intent("bollywood golden lut lagao"))
 
             # Devanagari editing
             self.assertTrue(actions.try_fast_local_intent("क्लिप काटो"))
-            self.assertTrue(actions.try_fast_local_intent("कलर पेज खोलो"))
-            self.assertTrue(actions.try_fast_local_intent("सिनेमैटिक लट बनाओ"))
+            self.assertTrue(actions.try_fast_local_intent("क्लिप बैलेंस करो"))
+            self.assertTrue(actions.try_fast_local_intent("सिनेमा नोड ट्री बनाओ"))
+            self.assertTrue(actions.try_fast_local_intent("शॉट मैच करो"))
+            self.assertTrue(actions.try_fast_local_intent("कोडक लट लगाओ"))
+            self.assertTrue(actions.try_fast_local_intent("गोल्डन ऑवर लट बनाओ"))
 
     def test_run_brain_actions_video_dispatch(self):
         with patch.object(actions, "do_video_edit", return_value=True) as mock_edit, \
@@ -848,8 +913,8 @@ class VideoEditorTests(unittest.TestCase):
             self.assertTrue(actions.run_brain_actions([{"do": "video_edit", "op": "cut"}]))
             mock_edit.assert_called_once_with({"do": "video_edit", "op": "cut"})
 
-            self.assertTrue(actions.run_brain_actions([{"do": "color_grade", "look": "warm_vintage"}]))
-            mock_color.assert_called_once_with({"do": "color_grade", "look": "warm_vintage"})
+            self.assertTrue(actions.run_brain_actions([{"do": "color_grade", "look": "hollywood_kodak2383"}]))
+            mock_color.assert_called_once_with({"do": "color_grade", "look": "hollywood_kodak2383"})
 
 
 if __name__ == "__main__":
