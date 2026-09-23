@@ -26,21 +26,28 @@ CONFIG_PATH = _find_config()
 ENDPOINT = "https://ai-gateway.vercel.sh/typesafe/v1/systemone"
 MODEL = "typesafe-ai/jev"
 
-INTENTS = {
-    "open": "Open or launch an installed application.",
-    "type": "Type, write, dictate or compose text.",
-    "press": "Press a key or keyboard shortcut.",
-    "click": "Click the mouse (left, right, double click).",
-    "move": "Move the mouse cursor.",
-    "browser": "Browser control: tabs, navigation, search, refresh.",
-    "window": "Window control: close/minimize/maximize/switch window.",
-    "power": "Power: shutdown, restart, sleep, lock, sign out.",
-    "kill": "Force-close / kill an application.",
-    "folder": "Open a folder like downloads or documents.",
-    "answer": "A question or request for information, not a computer action.",
-    "stop": "Stop listening, quit, exit or goodbye.",
-    "unknown": "Anything that fits none of the above.",
-}
+def _get_registry_intents():
+    try:
+        import capabilities
+        return capabilities.REGISTRY.generate_jev_choices()
+    except Exception:
+        return {
+            "open": "Open or launch an installed application.",
+            "type": "Type, write, dictate or compose text.",
+            "press": "Press a key or keyboard shortcut.",
+            "click": "Click the mouse (left, right, double click).",
+            "move": "Move the mouse cursor.",
+            "browser": "Browser control: tabs, navigation, search, refresh.",
+            "window": "Window control: close/minimize/maximize/switch window.",
+            "power": "Power: shutdown, restart, sleep, lock, sign out.",
+            "kill": "Force-close / kill an application.",
+            "folder": "Open a folder like downloads or documents.",
+            "answer": "A question or request for information, not a computer action.",
+            "stop": "Stop listening, quit, exit or goodbye.",
+            "unknown": "Anything that fits none of the above.",
+        }
+
+INTENTS = _get_registry_intents()
 
 
 def get_conf():

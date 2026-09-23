@@ -15,6 +15,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 .melody_plan_cache.json
+.melody_corrections.json
 test_out.txt
 test_err.txt
 *.log
+

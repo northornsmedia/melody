@@ -1373,6 +1373,143 @@ class SmartAssistantTests(unittest.TestCase):
         self.assertEqual(actions.resolve_app_name("अमन"), "aman")
 
 
+class FlexibleSmartArchitectureTests(unittest.TestCase):
+    def setUp(self):
+        actions.SESSION.clear()
+
+    def test_pillar_1_capability_registry(self):
+        """Pillar 1: Capability Registry table generates prompt, Jev choices, help text, and validators."""
+        import capabilities
+        caps = capabilities.REGISTRY.all()
+        self.assertGreaterEqual(len(caps), 28)
+
+        # Prompt text generation
+        prompt_text = capabilities.REGISTRY.generate_gemini_prompt_text()
+        self.assertIn("Allowed actions:", prompt_text)
+        self.assertIn('"do":"open"', prompt_text)
+        self.assertIn('"do":"searchable_app"', prompt_text)
+        self.assertIn('"do":"video_edit"', prompt_text)
+
+        # Jev choices generation
+        jev_choices = capabilities.REGISTRY.generate_jev_choices()
+        self.assertIn("open", jev_choices)
+        self.assertIn("stop", jev_choices)
+        self.assertIn("searchable_app", jev_choices)
+
+        # Help text generation
+        help_text = capabilities.REGISTRY.generate_help_text()
+        self.assertIn("Available Melody capabilities:", help_text)
+        self.assertIn("searchable_app", help_text)
+
+        # Schema validation
+        valid, _ = capabilities.REGISTRY.validate_action({"do": "open", "app": "notepad"})
+        self.assertTrue(valid)
+        invalid, err = capabilities.REGISTRY.validate_action({"do": "open"})
+        self.assertFalse(invalid)
+        self.assertIn("missing required parameter", err)
+        unknown, uerr = capabilities.REGISTRY.validate_action({"do": "non_existent_op"})
+        self.assertFalse(unknown)
+        self.assertIn("Unknown action", uerr)
+
+    def test_pillar_2_planner_first_and_action_validation(self):
+        """Pillar 2: Action schemas validate before execution and invalid schemas are handled gracefully."""
+        with patch("actions.speaker.say"), \
+             patch("actions.do_open") as mock_open:
+            res = actions.run_brain_actions([{"do": "open", "app": "notepad"}])
+            self.assertTrue(res)
+            mock_open.assert_called_with("notepad")
+
+    def test_pillar_3_generalized_searchable_app(self):
+        """Pillar 3: WhatsApp, Slack, Telegram, Discord run through single searchable-app skill."""
+        import searchable_app
+        with patch("pyautogui.hotkey") as mock_hotkey, \
+             patch("pyautogui.typewrite") as mock_type, \
+             patch("pyautogui.press"), \
+             patch.object(actions.speaker, "say"), \
+             patch.object(actions, "activate_app_window", return_value=True):
+
+            # WhatsApp uses Ctrl+F
+            actions.do_whatsapp_chat("Aman Mishra", message="Hello!")
+            mock_hotkey.assert_called_with("ctrl", "f")
+            mock_type.assert_any_call("Aman Mishra", interval=0.03)
+
+            # Slack uses Ctrl+K
+            mock_hotkey.reset_mock()
+            mock_type.reset_mock()
+            actions.do_slack_chat("General")
+            mock_hotkey.assert_called_with("ctrl", "k")
+            mock_type.assert_called_with("General", interval=0.03)
+
+            # Telegram generic row uses Ctrl+K
+            mock_hotkey.reset_mock()
+            actions.do_searchable_app("telegram", "Hitanshi")
+            mock_hotkey.assert_called_with("ctrl", "k")
+
+            # Generic pick_from_list for visual selections
+            items = [
+                {"name": "Alpha", "aliases": ["first", "1"]},
+                {"name": "Beta", "aliases": ["second", "2"]},
+            ]
+            self.assertEqual(searchable_app.pick_from_list(items, "second")["name"], "Beta")
+            self.assertEqual(searchable_app.pick_from_list(items, "1")["name"], "Alpha")
+
+    def test_pillar_4_closed_loop_verification(self):
+        """Pillar 4: Real closed-loop verifiers inspect state and catch failures."""
+        import verification
+        import tempfile
+
+        # 1. File verification
+        with tempfile.NamedTemporaryFile(delete=False) as f:
+            f.write(b"sample data")
+            temp_path = f.name
+        try:
+            self.assertTrue(verification.verify_file_written(temp_path, min_bytes=5))
+            self.assertFalse(verification.verify_file_written("C:/non_existent_melody_file.xyz"))
+            ok, _ = verification.verify_action("file_write", {"path": temp_path})
+            self.assertTrue(ok)
+            fail_ok, fail_err = verification.verify_action("file_write", {"path": "C:/non_existent_melody_file.xyz"})
+            self.assertFalse(fail_ok)
+            self.assertIn("was not written", fail_err)
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+        # 2. Clipboard verification
+        with patch("pyperclip.paste", side_effect=["new_content", "same_content"]):
+            self.assertTrue(verification.verify_clipboard(initial_clip="initial"))
+            self.assertFalse(verification.verify_clipboard(initial_clip="same_content"))
+
+    def test_pillar_5_correction_memory(self):
+        """Pillar 5: Spoken corrections pair with prior command and store in persistent correction memory."""
+        import brain
+        # 1. Prefix detection
+        self.assertEqual(brain.detect_correction_prefix("no, I meant open whatsapp"), "open whatsapp")
+        self.assertEqual(brain.detect_correction_prefix("not that, open chrome"), "open chrome")
+        self.assertEqual(brain.detect_correction_prefix("actually, search youtube"), "search youtube")
+        self.assertEqual(brain.detect_correction_prefix("correction: open notepad"), "open notepad")
+        self.assertIsNone(brain.detect_correction_prefix("open notepad"))
+
+        # 2. Record & recall correction
+        plan = [{"do": "open", "app": "whatsapp"}, {"do": "say", "text": "Opened WhatsApp"}]
+        brain.record_correction("open whats up test", plan)
+        try:
+            recalled = brain.get_cached_actions("open whats up test")
+            self.assertEqual(recalled, plan)
+        finally:
+            with brain._CORRECTIONS_LOCK:
+                corrs = brain._load_corrections()
+                corrs.pop("open whats up test", None)
+
+        # 3. End-to-end speech correction flow
+        actions.SESSION.update(raw="open wrong app")
+        with patch.object(actions.speaker, "say"), \
+             patch.object(actions, "do_open", return_value=True) as mock_open, \
+             patch("brain.record_correction") as mock_record:
+            res = actions.parse_and_run("no, I meant open notepad")
+            self.assertTrue(res)
+            mock_open.assert_called_with("notepad")
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -340,20 +340,25 @@ class _SessionContext:
         self.last_search_query = None
         self.last_contact = None
         self.last_media = None
+        self.last_raw = None
+        self.last_plan = None
         self.history = []
 
-    def update(self, app=None, domain=None, query=None, contact=None, media=None):
+    def update(self, app=None, domain=None, query=None, contact=None, media=None, raw=None, plan=None):
         if app: self.last_app = app.lower().strip()
         if domain: self.last_domain = domain.lower().strip()
         if query: self.last_search_query = query.strip()
         if contact: self.last_contact = contact.strip()
         if media: self.last_media = media.strip()
+        if raw: self.last_raw = raw.strip()
+        if plan: self.last_plan = plan
         self.history.append({
             "time": time.time(),
             "app": self.last_app,
             "domain": self.last_domain,
             "query": self.last_search_query,
             "contact": self.last_contact,
+            "raw": self.last_raw,
         })
         if len(self.history) > 20:
             self.history.pop(0)
@@ -364,6 +369,8 @@ class _SessionContext:
         self.last_search_query = None
         self.last_contact = None
         self.last_media = None
+        self.last_raw = None
+        self.last_plan = None
         self.history.clear()
 
 
@@ -702,72 +709,27 @@ def do_python_exec(code: str) -> bool:
         print(f"[melody] python_exec error: {e}")
         return False
 
+def do_searchable_app(app: str, query: str, message: str = None) -> bool:
+    """Generic searchable-app skill for WhatsApp, Slack, Telegram, Discord, Spotify."""
+    import searchable_app
+    return searchable_app.do_searchable_app(
+        app_key=app,
+        query=query,
+        message=message,
+        session=SESSION,
+        speaker=speaker,
+        actions_mod=sys.modules[__name__],
+    )
+
+
 def do_slack_chat(person_name: str):
     """Jump directly to a conversation/DM in Slack."""
-    person = person_name.strip().rstrip("?!.,;").strip()
-    if not person:
-        print("[melody] specify who to chat with on Slack.")
-        return
-    print(f"[melody] opening Slack chat with: {person}")
-    speaker.say(f"Opening chat with {person} in Slack")
-    SESSION.update(app="slack", contact=person)
-    # Bring Slack to foreground
-    if not activate_app_window("slack"):
-        target = APP_MAP.get("slack", "slack:")
-        try:
-            if target.endswith(":") or target.startswith("shell:"):
-                os.startfile(target)
-            else:
-                subprocess.Popen(f'start "" "{target}"', shell=True)
-        except Exception:
-            subprocess.Popen("start slack:", shell=True)
-        time.sleep(1.2)
-        activate_app_window("slack")
-    time.sleep(0.4)
-    # Open Slack quick switcher
-    pyautogui.hotkey("ctrl", "k")
-    time.sleep(0.35)
-    pyautogui.typewrite(person, interval=0.03)
-    time.sleep(0.4)
-    pyautogui.press("enter")
+    return do_searchable_app("slack", person_name)
 
 
 def do_whatsapp_chat(person_name: str, message: str = None):
     """Jump directly to a conversation in WhatsApp and optionally send a message."""
-    person = person_name.strip().rstrip("?!.,;").strip()
-    if not person:
-        print("[melody] specify who to chat with on WhatsApp.")
-        return
-    print(f"[melody] opening WhatsApp chat with: {person}")
-    speaker.say(f"Opening chat with {person} in WhatsApp")
-    SESSION.update(app="whatsapp", contact=person)
-    # Bring WhatsApp to foreground or launch
-    if not activate_app_window("whatsapp"):
-        target = APP_MAP.get("whatsapp", "whatsapp:")
-        try:
-            if target.endswith(":") or target.startswith("shell:"):
-                os.startfile(target)
-            else:
-                subprocess.Popen(f'start "" "{target}"', shell=True)
-        except Exception:
-            try:
-                subprocess.Popen("start whatsapp:", shell=True)
-            except Exception:
-                webbrowser.open("https://web.whatsapp.com")
-        time.sleep(1.2)
-        activate_app_window("whatsapp")
-    time.sleep(0.4)
-    # Open WhatsApp contact search (Ctrl+F)
-    pyautogui.hotkey("ctrl", "f")
-    time.sleep(0.35)
-    pyautogui.typewrite(person, interval=0.03)
-    time.sleep(0.4)
-    pyautogui.press("enter")
-    if message:
-        time.sleep(0.3)
-        do_type(message)
-        time.sleep(0.1)
-        pyautogui.press("enter")
+    return do_searchable_app("whatsapp", person_name, message=message)
 
 def do_close_window():
     fg_title = ""
@@ -1333,14 +1295,9 @@ def do_chrome_profile(choice: str = "first"):
     _PENDING_CONTEXT = None
     choice = str(choice).strip().lower()
 
+    import searchable_app
     profiles = _get_chrome_profiles()
-    selected = profiles[0]
-    for p in profiles:
-        aliases = [str(a).lower() for a in p.get("aliases", [])]
-        name = str(p.get("name", "")).lower()
-        if choice == name or choice in aliases or any(a in choice for a in aliases):
-            selected = p
-            break
+    selected = searchable_app.pick_from_list(profiles, choice) or (profiles[0] if profiles else {})
 
     profile_dir = selected.get("dir", "Profile 2")
     name = selected.get("name", "Aman")
@@ -1682,10 +1639,16 @@ def do_youtube_control(op: str) -> bool:
 
 def run_brain_actions(actions):
     """Execute action dicts from brain.understand(). Returns True if anything ran."""
+    import capabilities
+    import verification
     ran = False
     for a in actions or []:
         if not isinstance(a, dict):
             continue
+        # Capability schema validation
+        valid, err = capabilities.REGISTRY.validate_action(a)
+        if not valid:
+            print(f"[melody] [capability] schema notice: {err} in {a}")
         do = str(a.get("do", "")).lower()
         try:
             if do == "open":
@@ -1725,6 +1688,12 @@ def run_brain_actions(actions):
                     continue
             elif do == "kill":
                 do_kill(str(a.get("app", "")))
+            elif do == "searchable_app":
+                do_searchable_app(
+                    app=str(a.get("app", "")),
+                    query=str(a.get("query", a.get("target", a.get("person", "")))),
+                    message=a.get("message"),
+                )
             elif do == "slack_chat":
                 do_slack_chat(str(a.get("person", "")))
             elif do in ("whatsapp_chat", "whatsapp"):
@@ -1786,6 +1755,12 @@ def run_brain_actions(actions):
                 speaker.say(ans_text)
             else:
                 continue
+
+            # Closed-Loop Verification
+            ok, fail_reason = verification.verify_action(do, a)
+            if not ok:
+                print(f"[melody] [verification] step notice for {do!r}: {fail_reason}")
+
             ran = True
         except Exception as e:
             print(f"[melody] action failed ({a}): {e}")
@@ -2850,6 +2825,8 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
         layer_ms = (now - (t_layer_start if t_layer_start is not None else t0)) * 1000.0
         total_ms = (now - t0) * 1000.0
         print(f"[timing] layer={layer} elapsed={layer_ms:.1f}ms total={total_ms:.1f}ms")
+        if result and layer != "unrecognized":
+            SESSION.update(raw=raw)
         return result
 
     try:
@@ -2876,6 +2853,34 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
             pass
         speaker.say("Memory cleared. What's next?")
         return _timed_return(True, "regex")
+
+    if text in ("help", "what can you do", "commands", "show commands", "list capabilities", "what can melody do"):
+        import capabilities
+        print(capabilities.REGISTRY.generate_help_text())
+        speaker.say("I can control any app, type text, manage windows, search WhatsApp or Slack, browse the web, edit video, and more.")
+        return _timed_return(True, "regex")
+
+    # Speech correction learning ("no, I meant...", "not that...", "actually...")
+    try:
+        import brain
+        corr_target = brain.detect_correction_prefix(raw)
+        if corr_target and getattr(SESSION, "last_raw", None):
+            prev_raw = SESSION.last_raw
+            print(f"[melody] [correction] user corrected: {prev_raw!r} -> {corr_target!r}")
+            SESSION.last_raw = None
+            res = _parse_and_run_impl(corr_target, t0=t0)
+            corr_plan = brain.get_cached_actions(corr_target) or getattr(SESSION, "last_plan", None)
+            if not corr_plan:
+                target_app = resolve_app_name(corr_target) or resolve_app_name(corr_target.replace("open ", "").strip())
+                if target_app:
+                    corr_plan = [{"do": "open", "app": target_app}, {"do": "say", "text": f"Opening {target_app}."}]
+            if corr_plan:
+                brain.record_correction(prev_raw, corr_plan)
+            speaker.say("Understood, updated for next time.")
+            SESSION.update(raw=corr_target, plan=corr_plan)
+            return res
+    except Exception as e:
+        print(f"[melody] correction error: {e}")
 
     global _PENDING_CONTEXT, _PENDING_QUESTION, _PENDING_TIME
 
@@ -2924,6 +2929,7 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
 
     # User-defined repeated workflows stay entirely local and execute immediately.
     if try_macro(text):
+        SESSION.update(raw=raw)
         return _timed_return(True, "macro")
 
     # Multi-step compound goal -> decompose and execute autonomously via Gemini 2.5 Flash Agent
