@@ -876,6 +876,8 @@ def do_video_edit(action: dict) -> bool:
         elif op in ("load_memory", "grade_memory_load", "apply_memory"):
             mem = int(action.get("memory", 1))
             return video_editor.davinci_grade_memory("load", mem)
+        elif op in ("revert", "undo_grade", "revert_grade"):
+            return video_editor.revert_grade(editor=editor)
         else:
             return video_editor.cut_clip(editor=editor)
     except Exception as e:
@@ -1937,6 +1939,19 @@ def try_fast_local_intent(text: str, raw: str = None):
         num = int(m.group(1))
         op = "save_memory" if "save" in text.lower() else "load_memory"
         do_video_edit({"op": op, "memory": num})
+        return True
+
+    # 15b. Grade Revert / Safe Undo
+    if re.match(r"^(?:please\s+)?(?:revert\s+grade|undo\s+grade|revert\s+look|undo\s+look|revert\s+color)$", text, re.IGNORECASE):
+        do_video_edit({"op": "revert"})
+        return True
+
+    if re.match(r"^(?:kripya\s+|zara\s+)?(?:grade\s+revert\s*karo|grade\s+undo\s*karo|grade\s+wapas\s*karo)$", text, re.IGNORECASE):
+        do_video_edit({"op": "revert"})
+        return True
+
+    if re.match(r"^(?:कृपया\s+|ज़रा\s+|जरा\s+)?(?:ग्रेड\s+वापस\s*करो|ग्रेड\s+अनडू\s*करो)$", text):
+        do_video_edit({"op": "revert"})
         return True
 
     # 16. Hollywood & Bollywood 3D LUT Presets

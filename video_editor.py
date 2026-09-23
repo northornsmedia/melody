@@ -1,8 +1,10 @@
 """Melody Video Editor Automation Engine.
 Universal, zero-setup voice controls for Adobe Premiere Pro and DaVinci Resolve.
-Uses standard Windows OS keycodes and active window inspection.
-Zero extra dependencies, zero plugins, zero configuration.
+Uses standard Windows OS keycodes and active window inspection with strict focus guards.
+Includes native DaVinci Resolve Scripting API bridge and automatic grade safety backup.
 """
+import os
+import sys
 import time
 from typing import Optional
 
@@ -61,6 +63,40 @@ def focus_editor(editor: str = "davinci") -> bool:
     return False
 
 
+def ensure_editor_focus(target: Optional[str] = None) -> Optional[str]:
+    """Strict focus guard: verifies that a video editor is actively in the foreground.
+    If not in foreground, attempts to focus it. If focus cannot be acquired,
+    warns the user and aborts immediately — preventing blind key-firing into other apps.
+    """
+    active = get_active_editor()
+    if target and target.lower() in ("davinci", "resolve"):
+        if active == "davinci":
+            return "davinci"
+        if focus_editor("davinci") and get_active_editor() == "davinci":
+            return "davinci"
+        speaker.say("DaVinci Resolve is not open or in focus.")
+        print("[video_editor] focus guard: DaVinci Resolve not in foreground.")
+        return None
+    elif target and target.lower() == "premiere":
+        if active == "premiere":
+            return "premiere"
+        if focus_editor("premiere") and get_active_editor() == "premiere":
+            return "premiere"
+        speaker.say("Adobe Premiere Pro is not open or in focus.")
+        print("[video_editor] focus guard: Premiere Pro not in foreground.")
+        return None
+    else:
+        if active:
+            return active
+        if focus_editor("davinci") and get_active_editor() == "davinci":
+            return "davinci"
+        if focus_editor("premiere") and get_active_editor() == "premiere":
+            return "premiere"
+        speaker.say("No video editor is open or in focus.")
+        print("[video_editor] focus guard: No video editor in foreground.")
+        return None
+
+
 # ==============================================================================
 # UNIVERSAL EDITING SHORTCUTS
 # ==============================================================================
@@ -69,9 +105,10 @@ def cut_clip(editor: Optional[str] = None) -> bool:
     """Split/Cut clip at current playhead position.
     Premiere: Ctrl+K (Add Edit)
     DaVinci: Ctrl+B (Blade Cut)
-    CapCut/Filmora: Ctrl+B
     """
-    active = editor or get_active_editor() or "premiere"
+    active = ensure_editor_focus(editor)
+    if not active:
+        return False
     print(f"[video_editor] cutting clip (context: {active})...")
     if active == "davinci" or active in ("capcut", "filmora"):
         pyautogui.hotkey("ctrl", "b")
@@ -86,7 +123,9 @@ def ripple_delete(editor: Optional[str] = None) -> bool:
     Premiere: Shift+Delete
     DaVinci: Shift+Backspace
     """
-    active = editor or get_active_editor() or "premiere"
+    active = ensure_editor_focus(editor)
+    if not active:
+        return False
     print(f"[video_editor] ripple delete (context: {active})...")
     if active == "davinci":
         pyautogui.hotkey("shift", "backspace")
@@ -100,7 +139,9 @@ def timeline_zoom(direction: str = "in", editor: Optional[str] = None) -> bool:
     """Zoom in, zoom out, or fit timeline to window.
     direction: 'in', 'out', or 'fit'
     """
-    active = editor or get_active_editor() or "premiere"
+    active = ensure_editor_focus(editor)
+    if not active:
+        return False
     print(f"[video_editor] timeline zoom {direction} (context: {active})...")
     if direction == "fit":
         if active == "davinci":
@@ -125,6 +166,9 @@ def timeline_zoom(direction: str = "in", editor: Optional[str] = None) -> bool:
 
 def mark_points(point: str = "in") -> bool:
     """Set In-point ('I') or Out-point ('O') on the timeline."""
+    active = ensure_editor_focus()
+    if not active:
+        return False
     key = "i" if point.lower() == "in" else "o"
     print(f"[video_editor] mark {point} ({key})...")
     pyautogui.press(key)
@@ -134,6 +178,9 @@ def mark_points(point: str = "in") -> bool:
 
 def jump_cut(direction: str = "next") -> bool:
     """Jump playhead to next or previous edit cut point."""
+    active = ensure_editor_focus()
+    if not active:
+        return False
     key = "down" if direction.lower() == "next" else "up"
     print(f"[video_editor] jump to {direction} cut ({key})...")
     pyautogui.press(key)
@@ -142,10 +189,12 @@ def jump_cut(direction: str = "next") -> bool:
 
 def toggle_fullscreen_preview(editor: Optional[str] = None) -> bool:
     """Toggle full-screen cinema viewer / maximized playback frame.
-    Premiere: Ctrl+~ or ~ (maximize frame)
+    Premiere: Ctrl+~
     DaVinci: Ctrl+F (Cinema Viewer)
     """
-    active = editor or get_active_editor() or "premiere"
+    active = ensure_editor_focus(editor)
+    if not active:
+        return False
     print(f"[video_editor] toggle fullscreen viewer (context: {active})...")
     if active == "davinci":
         pyautogui.hotkey("ctrl", "f")
@@ -160,7 +209,9 @@ def export_media(editor: Optional[str] = None) -> bool:
     Premiere: Ctrl+M
     DaVinci: Shift+8 (Deliver Page) / Ctrl+M
     """
-    active = editor or get_active_editor() or "premiere"
+    active = ensure_editor_focus(editor)
+    if not active:
+        return False
     print(f"[video_editor] export media (context: {active})...")
     if active == "davinci":
         pyautogui.hotkey("shift", "8")
@@ -175,15 +226,10 @@ def export_media(editor: Optional[str] = None) -> bool:
 # ==============================================================================
 
 def davinci_switch_page(page: str = "color") -> bool:
-    """Switch between DaVinci Resolve workspace pages:
-    - Media (Shift+2)
-    - Cut (Shift+3)
-    - Edit (Shift+4)
-    - Fusion (Shift+5)
-    - Color (Shift+6)
-    - Fairlight Audio (Shift+7)
-    - Deliver / Export (Shift+8)
-    """
+    """Switch between DaVinci Resolve workspace pages."""
+    active = ensure_editor_focus("davinci")
+    if not active:
+        return False
     page_map = {
         "media": "2",
         "cut": "3",
@@ -204,12 +250,10 @@ def davinci_switch_page(page: str = "color") -> bool:
 
 
 def davinci_add_node(kind: str = "serial") -> bool:
-    """Add color grading node in DaVinci Resolve Color Page:
-    - Serial Node: Alt+S
-    - Parallel Node: Alt+P
-    - Layer Node: Alt+L
-    - Outside Node: Alt+O
-    """
+    """Add color grading node in DaVinci Resolve Color Page."""
+    active = ensure_editor_focus("davinci")
+    if not active:
+        return False
     k = kind.lower().strip()
     key_map = {
         "serial": "s",
@@ -225,9 +269,10 @@ def davinci_add_node(kind: str = "serial") -> bool:
 
 
 def davinci_toggle_bypass() -> bool:
-    """Toggle all grades and effects on/off for instant A/B before-and-after comparison.
-    DaVinci: Shift+D
-    """
+    """Toggle all grades and effects on/off for instant A/B before-and-after comparison."""
+    active = ensure_editor_focus("davinci")
+    if not active:
+        return False
     print("[video_editor] toggling grade bypass (Shift+D)...")
     pyautogui.hotkey("shift", "d")
     speaker.say("Toggled grade bypass.")
@@ -236,6 +281,9 @@ def davinci_toggle_bypass() -> bool:
 
 def davinci_highlight_qualifier() -> bool:
     """Toggle Highlight mode (Shift+H) to inspect color selection / qualifiers / masks."""
+    active = ensure_editor_focus("davinci")
+    if not active:
+        return False
     print("[video_editor] toggling highlight qualifier (Shift+H)...")
     pyautogui.hotkey("shift", "h")
     speaker.say("Toggled highlight qualifier.")
@@ -247,9 +295,10 @@ def davinci_highlight_qualifier() -> bool:
 # ==============================================================================
 
 def premiere_open_lumetri() -> bool:
-    """Open Lumetri Color panel / workspace in Adobe Premiere Pro.
-    Premiere: Alt+Shift+3 (Lumetri Color)
-    """
+    """Open Lumetri Color panel / workspace in Adobe Premiere Pro."""
+    active = ensure_editor_focus("premiere")
+    if not active:
+        return False
     print("[video_editor] opening Premiere Lumetri Color (Alt+Shift+3)...")
     pyautogui.hotkey("alt", "shift", "3")
     speaker.say("Opening Lumetri Color panel.")
@@ -258,6 +307,9 @@ def premiere_open_lumetri() -> bool:
 
 def premiere_toggle_fx() -> bool:
     """Toggle Global FX Mute in Premiere Pro for before/after grade comparison."""
+    active = ensure_editor_focus("premiere")
+    if not active:
+        return False
     print("[video_editor] toggling global FX mute...")
     pyautogui.hotkey("ctrl", "e")
     speaker.say("Toggled effects preview.")
@@ -265,7 +317,7 @@ def premiere_toggle_fx() -> bool:
 
 
 # ==============================================================================
-# ADAPTIVE COLOR CORRECTION & SHOT BALANCING PIPELINE
+# ADAPTIVE COLOR CORRECTION, NODE PIPELINE & GRADE MEMORIES
 # ==============================================================================
 
 def auto_balance_clip(editor: Optional[str] = None) -> bool:
@@ -274,25 +326,33 @@ def auto_balance_clip(editor: Optional[str] = None) -> bool:
       Calculates RGB histogram, sets true black & white points, and removes color casts.
     - Premiere Pro: Alt+Shift+3 (Lumetri Color workspace)
     """
-    active = editor or get_active_editor() or "davinci"
+    active = ensure_editor_focus(editor)
+    if not active:
+        return False
     print(f"[video_editor] auto-balancing clip (context: {active})...")
     if active == "davinci":
         pyautogui.hotkey("alt", "a")
     else:
         pyautogui.hotkey("alt", "shift", "3")
-    speaker.say("Clip auto-balanced.")
+    speaker.say("Dispatched auto-balance to editor.")
     return True
 
 
 def setup_cinema_node_tree(look: str = "hollywood", editor: Optional[str] = None) -> bool:
     """Configure the industry-standard 3-node Hollywood/Bollywood pipeline in DaVinci:
+    - Auto-Backup: Saves current look to Memory 8 (Ctrl+Alt+8) for safe undo.
     - Node 1: Auto-Balance / Normalization (Alt+A)
     - Node 2: Serial Node for Creative Look (Alt+S)
     - Node 3: Serial Node for Film Grain / Print Curve (Alt+S)
     """
-    active = editor or get_active_editor() or "davinci"
+    active = ensure_editor_focus(editor)
+    if not active:
+        return False
     print(f"[video_editor] setting up cinema node tree for {look} (context: {active})...")
     if active == "davinci":
+        # 0. Safety checkpoint: stash pre-grade state in Memory 8
+        pyautogui.hotkey("ctrl", "alt", "8")
+        time.sleep(0.02)
         # 1. Balance Base Node
         pyautogui.hotkey("alt", "a")
         time.sleep(0.02)
@@ -303,31 +363,29 @@ def setup_cinema_node_tree(look: str = "hollywood", editor: Optional[str] = None
         pyautogui.hotkey("alt", "s")
     else:
         pyautogui.hotkey("alt", "shift", "3")
-    speaker.say(f"Cinema node tree configured for {look}. Node 1 auto-balanced.")
+    speaker.say(f"Cinema node tree configured for {look}. Backup saved to memory 8.")
     return True
 
 
 def shot_match_clip(editor: Optional[str] = None) -> bool:
-    """Match the current clip's color & exposure to reference clip.
-    In DaVinci Resolve, triggers shot matching / memory grade.
-    """
-    active = editor or get_active_editor() or "davinci"
+    """Match the current clip's color & exposure to reference clip."""
+    active = ensure_editor_focus(editor)
+    if not active:
+        return False
     print(f"[video_editor] matching shot to reference (context: {active})...")
     if active == "davinci":
-        # Recall Memory 1 to match
         pyautogui.hotkey("shift", "1")
     else:
         pyautogui.hotkey("alt", "shift", "3")
-    speaker.say("Shot matched to reference.")
+    speaker.say("Dispatched shot match.")
     return True
 
 
 def davinci_grade_memory(action: str = "save", memory_num: int = 1) -> bool:
-    """Save or recall grade memories in DaVinci Resolve (1 through 8).
-    - Save Grade: Ctrl+Alt+{1..8}
-    - Recall Grade: Shift+{1..8}
-    Instant 2ms shot-to-shot consistency!
-    """
+    """Save or recall grade memories in DaVinci Resolve (1 through 8)."""
+    active = ensure_editor_focus("davinci")
+    if not active:
+        return False
     mem_str = str(max(1, min(8, memory_num)))
     if action == "save":
         print(f"[video_editor] saving grade to memory {mem_str} (Ctrl+Alt+{mem_str})...")
@@ -339,3 +397,64 @@ def davinci_grade_memory(action: str = "save", memory_num: int = 1) -> bool:
         speaker.say(f"Applied grade memory {mem_str}.")
     return True
 
+
+def revert_grade(editor: Optional[str] = None) -> bool:
+    """Revert current clip grade using auto-saved Memory 8 backup or Ctrl+Z."""
+    active = ensure_editor_focus(editor)
+    if not active:
+        return False
+    print(f"[video_editor] reverting grade (context: {active})...")
+    if active == "davinci":
+        # Recall Memory 8 (safe backup slot)
+        pyautogui.hotkey("shift", "8")
+        speaker.say("Reverted grade to pre-adjustment state.")
+    else:
+        pyautogui.hotkey("ctrl", "z")
+        speaker.say("Reverted last adjustment.")
+    return True
+
+
+# ==============================================================================
+# DAVINCI RESOLVE PROGRAMMATIC SCRIPTING API BRIDGE
+# ==============================================================================
+
+def get_bmd_script_app():
+    """Attempt to connect to running DaVinci Resolve via native Scripting API."""
+    script_module_path = r"C:\Program Files\Blackmagic Design\DaVinci Resolve\Developer\Scripting\Modules"
+    if os.path.exists(script_module_path) and script_module_path not in sys.path:
+        sys.path.append(script_module_path)
+    try:
+        import DaVinciResolveScript as bmd
+        return bmd.scriptapp("Resolve")
+    except Exception:
+        return None
+
+
+def apply_lut_to_current_clip(lut_path: str, node_index: int = 2) -> bool:
+    """Stamp a .cube LUT directly onto current clip's node via DaVinci Scripting API.
+    Returns True if programmatic API succeeded, False if API unavailable (free version / disabled).
+    """
+    resolve = get_bmd_script_app()
+    if not resolve:
+        return False
+    try:
+        pm = resolve.GetProjectManager()
+        if not pm:
+            return False
+        proj = pm.GetCurrentProject()
+        if not proj:
+            return False
+        timeline = proj.GetCurrentTimeline()
+        if not timeline:
+            return False
+        clip = timeline.GetCurrentVideoItem()
+        if not clip:
+            return False
+        res = clip.SetLUT(node_index, lut_path)
+        if res:
+            print(f"[video_editor] programmatically stamped LUT onto node {node_index}: {lut_path}")
+            speaker.say("LUT stamped directly onto clip in DaVinci Resolve.")
+            return True
+    except Exception as e:
+        print(f"[video_editor] DaVinci scripting error: {e}")
+    return False

@@ -728,31 +728,49 @@ class VideoEditorTests(unittest.TestCase):
         with patch.dict(sys.modules, {"win32gui": mock_win32gui}):
             self.assertIsNone(video_editor.get_active_editor())
 
+    def test_focus_guard_blocks_blind_firing(self):
+        import video_editor
+        with patch("video_editor.get_active_editor", return_value=None), \
+                patch("video_editor.focus_editor", return_value=False), \
+                patch("pyautogui.hotkey") as mock_hotkey, \
+                patch("speaker.say"):
+            # When not in focus, hotkeys must NEVER fire
+            self.assertFalse(video_editor.cut_clip())
+            self.assertFalse(video_editor.auto_balance_clip())
+            self.assertFalse(video_editor.davinci_switch_page("color"))
+            self.assertFalse(video_editor.revert_grade())
+            mock_hotkey.assert_not_called()
+
     def test_cut_clip_context_awareness(self):
         import video_editor
         with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
             # Premiere context: Ctrl+K
-            video_editor.cut_clip(editor="premiere")
-            mock_hotkey.assert_called_with("ctrl", "k")
+            with patch("video_editor.ensure_editor_focus", return_value="premiere"):
+                self.assertTrue(video_editor.cut_clip(editor="premiere"))
+                mock_hotkey.assert_called_with("ctrl", "k")
 
             # DaVinci context: Ctrl+B
-            video_editor.cut_clip(editor="davinci")
-            mock_hotkey.assert_called_with("ctrl", "b")
+            with patch("video_editor.ensure_editor_focus", return_value="davinci"):
+                self.assertTrue(video_editor.cut_clip(editor="davinci"))
+                mock_hotkey.assert_called_with("ctrl", "b")
 
     def test_ripple_delete_context_awareness(self):
         import video_editor
         with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
             # Premiere: Shift+Delete
-            video_editor.ripple_delete(editor="premiere")
-            mock_hotkey.assert_called_with("shift", "delete")
+            with patch("video_editor.ensure_editor_focus", return_value="premiere"):
+                self.assertTrue(video_editor.ripple_delete(editor="premiere"))
+                mock_hotkey.assert_called_with("shift", "delete")
 
             # DaVinci: Shift+Backspace
-            video_editor.ripple_delete(editor="davinci")
-            mock_hotkey.assert_called_with("shift", "backspace")
+            with patch("video_editor.ensure_editor_focus", return_value="davinci"):
+                self.assertTrue(video_editor.ripple_delete(editor="davinci"))
+                mock_hotkey.assert_called_with("shift", "backspace")
 
     def test_davinci_page_navigation(self):
         import video_editor
-        with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
+        with patch("video_editor.ensure_editor_focus", return_value="davinci"), \
+                patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
             video_editor.davinci_switch_page("color")
             mock_hotkey.assert_called_with("shift", "6")
 
@@ -764,7 +782,8 @@ class VideoEditorTests(unittest.TestCase):
 
     def test_davinci_nodes_and_bypass(self):
         import video_editor
-        with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
+        with patch("video_editor.ensure_editor_focus", return_value="davinci"), \
+                patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
             video_editor.davinci_add_node("serial")
             mock_hotkey.assert_called_with("alt", "s")
 
@@ -776,7 +795,8 @@ class VideoEditorTests(unittest.TestCase):
 
     def test_premiere_lumetri_workspace(self):
         import video_editor
-        with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
+        with patch("video_editor.ensure_editor_focus", return_value="premiere"), \
+                patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
             video_editor.premiere_open_lumetri()
             mock_hotkey.assert_called_with("alt", "shift", "3")
 
@@ -784,28 +804,57 @@ class VideoEditorTests(unittest.TestCase):
         import video_editor
         with patch("pyautogui.hotkey") as mock_hotkey, patch("speaker.say"):
             # DaVinci Auto Balance (Alt+A)
-            video_editor.auto_balance_clip(editor="davinci")
-            mock_hotkey.assert_called_with("alt", "a")
+            with patch("video_editor.ensure_editor_focus", return_value="davinci"):
+                video_editor.auto_balance_clip(editor="davinci")
+                mock_hotkey.assert_called_with("alt", "a")
 
             # Premiere Lumetri Auto (Alt+Shift+3)
-            video_editor.auto_balance_clip(editor="premiere")
-            mock_hotkey.assert_called_with("alt", "shift", "3")
+            with patch("video_editor.ensure_editor_focus", return_value="premiere"):
+                video_editor.auto_balance_clip(editor="premiere")
+                mock_hotkey.assert_called_with("alt", "shift", "3")
 
-            # DaVinci Cinema Node Tree (Alt+A, Alt+S, Alt+S)
+            # DaVinci Cinema Node Tree (Alt+A, Alt+S, Alt+S + Backup Ctrl+Alt+8)
             mock_hotkey.reset_mock()
-            video_editor.setup_cinema_node_tree(look="hollywood", editor="davinci")
-            self.assertEqual(mock_hotkey.call_count, 3)
+            with patch("video_editor.ensure_editor_focus", return_value="davinci"):
+                video_editor.setup_cinema_node_tree(look="hollywood", editor="davinci")
+                # 4 hotkeys: Ctrl+Alt+8 (backup), Alt+A (balance), Alt+S (look), Alt+S (grain)
+                self.assertEqual(mock_hotkey.call_count, 4)
 
             # Shot Match (Shift+1)
-            video_editor.shot_match_clip(editor="davinci")
-            mock_hotkey.assert_called_with("shift", "1")
+            with patch("video_editor.ensure_editor_focus", return_value="davinci"):
+                video_editor.shot_match_clip(editor="davinci")
+                mock_hotkey.assert_called_with("shift", "1")
 
             # Grade Memories: Save 2 (Ctrl+Alt+2), Load 2 (Shift+2)
-            video_editor.davinci_grade_memory("save", 2)
-            mock_hotkey.assert_called_with("ctrl", "alt", "2")
+            with patch("video_editor.ensure_editor_focus", return_value="davinci"):
+                video_editor.davinci_grade_memory("save", 2)
+                mock_hotkey.assert_called_with("ctrl", "alt", "2")
 
-            video_editor.davinci_grade_memory("load", 2)
-            mock_hotkey.assert_called_with("shift", "2")
+                video_editor.davinci_grade_memory("load", 2)
+                mock_hotkey.assert_called_with("shift", "2")
+
+            # Revert Grade (Shift+8)
+            with patch("video_editor.ensure_editor_focus", return_value="davinci"):
+                video_editor.revert_grade()
+                mock_hotkey.assert_called_with("shift", "8")
+
+    def test_davinci_scripting_bridge(self):
+        import video_editor
+        mock_resolve = MagicMock()
+        mock_pm = MagicMock()
+        mock_proj = MagicMock()
+        mock_tl = MagicMock()
+        mock_clip = MagicMock()
+        mock_clip.SetLUT.return_value = True
+
+        mock_resolve.GetProjectManager.return_value = mock_pm
+        mock_pm.GetCurrentProject.return_value = mock_proj
+        mock_proj.GetCurrentTimeline.return_value = mock_tl
+        mock_tl.GetCurrentVideoItem.return_value = mock_clip
+
+        with patch("video_editor.get_bmd_script_app", return_value=mock_resolve), patch("speaker.say"):
+            self.assertTrue(video_editor.apply_lut_to_current_clip(r"C:\test.cube", node_index=2))
+            mock_clip.SetLUT.assert_called_with(2, r"C:\test.cube")
 
     def test_universal_3d_cube_lut_generator(self):
         import color_grade
@@ -890,12 +939,20 @@ class VideoEditorTests(unittest.TestCase):
             self.assertTrue(actions.try_fast_local_intent("apply sony slog3 lut"))
             mock_color.assert_called_with({"look": "sony slog3"})
 
+            # Revert Grade / Safe Undo
+            self.assertTrue(actions.try_fast_local_intent("revert grade"))
+            mock_edit.assert_called_with({"op": "revert"})
+
+            self.assertTrue(actions.try_fast_local_intent("undo grade"))
+            mock_edit.assert_called_with({"op": "revert"})
+
             # Hinglish editing
             self.assertTrue(actions.try_fast_local_intent("clip cut karo"))
             self.assertTrue(actions.try_fast_local_intent("clip balance karo"))
             self.assertTrue(actions.try_fast_local_intent("cinema node tree banao"))
             self.assertTrue(actions.try_fast_local_intent("shot match karo"))
             self.assertTrue(actions.try_fast_local_intent("grade memory 2 save karo"))
+            self.assertTrue(actions.try_fast_local_intent("grade wapas karo"))
             self.assertTrue(actions.try_fast_local_intent("kodak 2383 lut lagao"))
             self.assertTrue(actions.try_fast_local_intent("bollywood golden lut lagao"))
 
@@ -904,6 +961,7 @@ class VideoEditorTests(unittest.TestCase):
             self.assertTrue(actions.try_fast_local_intent("क्लिप बैलेंस करो"))
             self.assertTrue(actions.try_fast_local_intent("सिनेमा नोड ट्री बनाओ"))
             self.assertTrue(actions.try_fast_local_intent("शॉट मैच करो"))
+            self.assertTrue(actions.try_fast_local_intent("ग्रेड वापस करो"))
             self.assertTrue(actions.try_fast_local_intent("कोडक लट लगाओ"))
             self.assertTrue(actions.try_fast_local_intent("गोल्डन ऑवर लट बनाओ"))
 
