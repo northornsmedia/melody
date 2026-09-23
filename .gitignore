@@ -20,4 +20,5 @@ test_out.txt
 test_err.txt
 *.log
 scratch/
-
+apps_index.json
+qr_code.png

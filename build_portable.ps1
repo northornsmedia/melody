@@ -10,7 +10,6 @@ python -m PyInstaller `
   --name Melody `
   --icon "melody_logo.ico" `
   --add-data "config.json;." `
-  --add-data "apps_index.json;." `
   --add-data "melody_logo.png;." `
   --add-data "melody_logo.ico;." `
   --add-binary "cloudflared.exe;." `

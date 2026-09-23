@@ -1850,6 +1850,119 @@ class ClosedLoopVerificationTests(unittest.TestCase):
             mock_b_dl.assert_called_once()
 
 
+class AskBackAnswerLoopTests(unittest.TestCase):
+    """End-to-end hermetic verification of the ask-back question & answer-fulfillment loop."""
+
+    def setUp(self):
+        actions._PENDING_CONTEXT = None
+        actions._PENDING_QUESTION = None
+        actions._PENDING_TIME = 0.0
+
+    def tearDown(self):
+        actions._PENDING_CONTEXT = None
+        actions._PENDING_QUESTION = None
+        actions._PENDING_TIME = 0.0
+
+    def test_copy_ask_back_and_reply_dictated_text(self):
+        with patch("actions.pyautogui.hotkey"), \
+             patch("pyperclip.paste", return_value=""), \
+             patch("verification.verify_clipboard", return_value=False), \
+             patch("actions.speaker.say") as mock_say:
+            res1 = actions.parse_and_run("copy this")
+            self.assertTrue(res1)
+            self.assertEqual(actions._PENDING_CONTEXT, "copy_target")
+            mock_say.assert_called_with("Nothing was selected — select the text, or tell me what to copy.")
+
+        with patch("actions.pyautogui.hotkey"), \
+             patch("pyperclip.copy") as mock_copy, \
+             patch("actions.speaker.say") as mock_say:
+            res2 = actions.parse_and_run("secret access key 999")
+            self.assertTrue(res2)
+            self.assertIsNone(actions._PENDING_CONTEXT)
+            mock_copy.assert_called_with("secret access key 999")
+            mock_say.assert_called_with("Copied")
+
+    def test_copy_ask_back_and_reply_selection_retry(self):
+        with patch("actions.pyautogui.hotkey"), \
+             patch("pyperclip.paste", return_value=""), \
+             patch("verification.verify_clipboard", return_value=False), \
+             patch("actions.speaker.say"):
+            actions.parse_and_run("copy this")
+            self.assertEqual(actions._PENDING_CONTEXT, "copy_target")
+
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("verification.verify_clipboard", return_value=True), \
+             patch("actions.speaker.say") as mock_say:
+            res2 = actions.parse_and_run("this")
+            self.assertTrue(res2)
+            self.assertIsNone(actions._PENDING_CONTEXT)
+            mock_hotkey.assert_called_with("ctrl", "c")
+            mock_say.assert_called_with("Copied")
+
+    def test_cut_ask_back_and_reply_dictated_text(self):
+        with patch("actions.pyautogui.hotkey"), \
+             patch("pyperclip.paste", return_value=""), \
+             patch("verification.verify_clipboard", return_value=False), \
+             patch("actions.speaker.say"):
+            actions.parse_and_run("cut this")
+            self.assertEqual(actions._PENDING_CONTEXT, "cut_target")
+
+        with patch("actions.pyautogui.hotkey"), \
+             patch("pyperclip.copy") as mock_copy, \
+             patch("actions.speaker.say") as mock_say:
+            res2 = actions.parse_and_run("my confidential token")
+            self.assertTrue(res2)
+            self.assertIsNone(actions._PENDING_CONTEXT)
+            mock_copy.assert_called_with("my confidential token")
+            mock_say.assert_called_with("Copied")
+
+    def test_paste_ask_back_and_reply_dictated_text(self):
+        with patch("actions.pyautogui.hotkey"), \
+             patch("pyperclip.paste", return_value=""), \
+             patch("actions.speaker.say") as mock_say:
+            res1 = actions.parse_and_run("paste this")
+            self.assertTrue(res1)
+            self.assertEqual(actions._PENDING_CONTEXT, "paste_target")
+            mock_say.assert_called_with("Clipboard is empty — copy something first, or tell me what to paste.")
+
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("pyperclip.copy") as mock_copy, \
+             patch("pyperclip.paste", return_value="Hello World"):
+            res2 = actions.parse_and_run("paste Hello World")
+            self.assertTrue(res2)
+            self.assertIsNone(actions._PENDING_CONTEXT)
+            mock_copy.assert_called_with("Hello World")
+            mock_hotkey.assert_called_with("ctrl", "v")
+
+    def test_paste_ask_back_and_reply_retry(self):
+        with patch("actions.pyautogui.hotkey"), \
+             patch("pyperclip.paste", return_value=""), \
+             patch("actions.speaker.say"):
+            actions.parse_and_run("paste")
+            self.assertEqual(actions._PENDING_CONTEXT, "paste_target")
+
+        with patch("actions.pyautogui.hotkey") as mock_hotkey, \
+             patch("pyperclip.paste", return_value="Now Copied Text"):
+            res2 = actions.parse_and_run("try again")
+            self.assertTrue(res2)
+            self.assertIsNone(actions._PENDING_CONTEXT)
+            mock_hotkey.assert_called_with("ctrl", "v")
+
+    def test_pending_question_cancellation(self):
+        with patch("actions.pyautogui.hotkey"), \
+             patch("pyperclip.paste", return_value=""), \
+             patch("verification.verify_clipboard", return_value=False), \
+             patch("actions.speaker.say"):
+            actions.parse_and_run("copy this")
+            self.assertEqual(actions._PENDING_CONTEXT, "copy_target")
+
+        with patch("actions.speaker.say") as mock_say:
+            res2 = actions.parse_and_run("never mind")
+            self.assertTrue(res2)
+            self.assertIsNone(actions._PENDING_CONTEXT)
+            mock_say.assert_called_with("Cancelled.")
+
+
 if __name__ == "__main__":
     unittest.main()
 

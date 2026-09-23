@@ -5,7 +5,7 @@ a = Analysis(
     ['portable_remote.py'],
     pathex=[],
     binaries=[('cloudflared.exe', '.')],
-    datas=[('config.json', '.'), ('apps_index.json', '.'), ('melody_logo.png', '.'), ('melody_logo.ico', '.')],
+    datas=[('config.json', '.'), ('melody_logo.png', '.'), ('melody_logo.ico', '.')] + ([('model', 'model')] if os.path.isdir('model') else []),
     hiddenimports=['melody_logo_data', 'actions', 'brain', 'jev', 'qrcode', 'qrcode.image.pil', 'PIL.Image', 'PIL.ImageTk', 'PIL.ImageGrab', 'pygetwindow', 'win32gui', 'win32con', 'win32process', 'win32com.client', 'pyperclip', 'pyttsx3.drivers', 'pyttsx3.drivers.sapi5', 'capabilities', 'searchable_app', 'verification', 'video_editor', 'color_grade', 'win_ocr', 'telemetry'],
     hookspath=[],
     hooksconfig={},

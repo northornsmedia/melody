@@ -625,9 +625,14 @@ def run_voice_vosk(device=None, ui=None):
         sys.exit(1)
 
     if not os.path.isdir(MODEL_DIR):
-        print(f"[error] model not found at {MODEL_DIR}")
-        print("Run: python download_model.py")
-        sys.exit(1)
+        print(f"[melody] Vosk model not found at {MODEL_DIR}. Auto-downloading (~40MB)...")
+        try:
+            import download_model
+            download_model.main()
+        except Exception as e:
+            print(f"[error] Failed to auto-download Vosk model: {e}")
+            print("Run manually: python download_model.py")
+            sys.exit(1)
 
     stt_cfg = CONFIG.get("stt", {}) or {}
     stt_lang = (stt_cfg.get("language") or "").strip().lower()

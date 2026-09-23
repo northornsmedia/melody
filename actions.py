@@ -3191,11 +3191,48 @@ def _parse_and_run_impl(raw: str, t0: float = None) -> bool:
     elif _PENDING_CONTEXT == "search_target":
         _PENDING_CONTEXT = None
         _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
         do_browser_search(text)
         return _timed_return(True, "regex")
+    elif _PENDING_CONTEXT == "copy_target":
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
+        if text in ("this", "that", "it", "try again", "now", "copy now", "copy this", "copy that", "selected", "i selected it"):
+            res = do_clipboard("copy")
+        else:
+            target = re.sub(r"^(?:copy\s+|please\s+copy\s+)", "", raw, flags=re.IGNORECASE).strip() or text
+            res = do_clipboard("copy", text=target)
+        return _timed_return(res, "regex")
+    elif _PENDING_CONTEXT == "cut_target":
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
+        if text in ("this", "that", "it", "try again", "now", "cut now", "cut this", "cut that", "selected", "i selected it"):
+            res = do_clipboard("cut")
+        else:
+            target = re.sub(r"^(?:cut\s+|copy\s+|please\s+cut\s+)", "", raw, flags=re.IGNORECASE).strip() or text
+            res = do_clipboard("copy", text=target)
+        return _timed_return(res, "regex")
+    elif _PENDING_CONTEXT == "paste_target":
+        _PENDING_CONTEXT = None
+        _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
+        if text in ("try again", "now", "paste now", "paste this", "paste that", "paste"):
+            res = do_clipboard("paste")
+        else:
+            target = re.sub(r"^(?:paste\s+|please\s+paste\s+)", "", raw, flags=re.IGNORECASE).strip() or text
+            try:
+                import pyperclip
+                pyperclip.copy(target)
+            except Exception:
+                pass
+            res = do_clipboard("paste")
+        return _timed_return(res, "regex")
     elif _PENDING_CONTEXT:
         _PENDING_CONTEXT = None
         _PENDING_QUESTION = None
+        _PENDING_TIME = 0.0
 
     # User-defined repeated workflows stay entirely local and execute immediately.
     if try_macro(text):
